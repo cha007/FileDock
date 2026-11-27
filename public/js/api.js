@@ -36,12 +36,35 @@ const qs = (params) => {
   return sp.toString();
 };
 
+// Images are fetched as bytes (the authenticated request() helper above is
+// JSON-only). The blob is turned into an object URL by the image viewer.
+async function imageBlob(path) {
+  let res;
+  try {
+    res = await fetch('/api/fs/raw?' + qs({ path }), {
+      headers: { 'x-app-token': CFG.token || '' },
+    });
+  } catch {
+    throw new Error('无法连接本地服务，请重新启动 FileDock');
+  }
+  if (!res.ok) {
+    let data = null;
+    try { data = await res.json(); } catch { /* non-JSON error */ }
+    const err = new Error((data && (data.error || data.message)) || `读取图片失败 (${res.status})`);
+    err.status = res.status;
+    err.code = data && data.code;
+    throw err;
+  }
+  return res.blob();
+}
+
 export const api = {
   info: () => request('GET', '/api/info'),
   roots: () => request('GET', '/api/fs/roots'),
   list: (path) => request('GET', '/api/fs/list?' + qs({ path })),
   stat: (path) => request('GET', '/api/fs/stat?' + qs({ path })),
   read: (path) => request('GET', '/api/fs/read?' + qs({ path })),
+  imageBlob: (path) => imageBlob(path),
   files: (path, opts = {}) => request('GET', '/api/fs/files?' + qs({ path, max: opts.max, include: opts.include, exclude: opts.exclude })),
   write: (path, content, encoding = 'utf8', eol = 'LF') =>
     request('POST', '/api/fs/write', { path, content, encoding, eol }),

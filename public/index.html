@@ -211,6 +211,28 @@
           </section>
 
           <section id="comparePane" class="pane" hidden></section>
+
+          <section id="imagePane" class="pane" hidden>
+            <div class="image-toolbar">
+              <button class="tool-btn" id="imgPrev" title="上一张 (←)" disabled><span data-icon="chevron-left"></span></button>
+              <span class="image-counter" id="imgCounter"></span>
+              <button class="tool-btn" id="imgNext" title="下一张 (→)" disabled><span data-icon="chevron-right"></span></button>
+              <div class="tool-sep"></div>
+              <button class="tool-btn" id="imgZoomOut" title="缩小 (-)"><span data-icon="zoom-out"></span></button>
+              <button class="tool-btn" id="imgFit" title="适应窗口 (0) · 双击图片切换原始大小"><span data-icon="scan"></span></button>
+              <button class="tool-btn" id="imgZoomIn" title="放大 (+)"><span data-icon="zoom-in"></span></button>
+              <span class="image-name" id="imgName"></span>
+            </div>
+            <div class="image-stage" id="imageStage">
+              <div class="image-canvas" id="imageCanvas">
+                <img id="imageEl" alt="" draggable="false">
+              </div>
+              <div class="image-empty" id="imageEmpty" hidden>
+                <span data-icon="image"></span>
+                <p class="image-empty-text"></p>
+              </div>
+            </div>
+          </section>
         </div>
       </main>
     </div>
@@ -247,6 +269,10 @@
   <script src="/vendor/codemirror/addon/fold/foldcode.js"></script>
   <script src="/vendor/codemirror/addon/fold/foldgutter.js"></script>
   <script src="/vendor/codemirror/addon/fold/brace-fold.js"></script>
+  <script src="/vendor/codemirror/addon/fold/comment-fold.js"></script>
+  <script src="/vendor/codemirror/addon/fold/indent-fold.js"></script>
+  <script src="/vendor/codemirror/addon/fold/markdown-fold.js"></script>
+  <script src="/vendor/codemirror/addon/fold/xml-fold.js"></script>
   <script src="/vendor/codemirror/addon/comment/comment.js"></script>
   <script src="/vendor/codemirror/addon/display/placeholder.js"></script>
 

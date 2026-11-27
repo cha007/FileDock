@@ -1,6 +1,7 @@
 import { api, config } from './api.js';
 import { FileDockEditor, languageFor, duplicateLines, deleteLines } from './editor.js';
 import { previewKind, renderPreview } from './preview.js';
+import { ImageViewer, isImagePath } from './image.js';
 import { CompareView, DEFAULT_COMPARE_OPTIONS, DEFAULT_FOLDER_STATE } from './compare.js';
 import { Explorer } from './explorer.js';
 import {
@@ -109,6 +110,7 @@ let suppressDocEvents = false;
 let editor = null;
 let explorer = null;
 let compareView = null;
+let imageViewer = null;
 let tabSeq = 0;
 let wizardSeq = 1;
 let openMenuEl = null;
@@ -123,6 +125,7 @@ async function init() {
   applyTheme();
   loadRecents();
   initEditor();
+  initImage();
   initCompare();
   initExplorer();
   initMenus();
@@ -160,6 +163,7 @@ function cacheDom() {
   dom.welcome = $('welcome');
   dom.editorPane = $('editorPane');
   dom.comparePane = $('comparePane');
+  dom.imagePane = $('imagePane');
   dom.sidebar = $('sidebar');
   dom.resizer = $('sidebarResizer');
   dom.menubar = $('menubar');
@@ -307,6 +311,10 @@ const persistSession = debounce(() => {
           content: content.length <= 200000 ? content : '',
         };
       }
+      if (tab.kind === 'image') {
+        // In-memory dropped images have no path and cannot be restored.
+        return tab.path ? { kind: 'image', path: tab.path } : null;
+      }
       return {
         kind: 'compare',
         compare: {
@@ -315,7 +323,7 @@ const persistSession = debounce(() => {
           options: tab.compare.options,
         },
       };
-    }),
+    }).filter(Boolean),
   };
   try { localStorage.setItem(SESSION_KEY, JSON.stringify(data)); } catch { /* ignore */ }
 }, 450);
@@ -358,6 +366,13 @@ async function restoreSession() {
         }
       } else if (item.kind === 'editor' && item.untitled) {
         addUntitledTab(item.name || '未命名.txt', item.content || '', { activate: false, dirty: !!item.content });
+      } else if (item.kind === 'image' && item.path) {
+        try {
+          await api.stat(item.path);
+          addImageTab(item.path, { activate: false });
+        } catch {
+          missing++;
+        }
       } else if (item.kind === 'compare' && item.compare) {
         addCompareTab(item.compare, { activate: false, persist: false });
       }
@@ -380,6 +395,18 @@ function initEditor() {
     onChange: null,
     onCursor: (cm) => updateCursor(cm),
     onFocus: null,
+  });
+}
+
+function initImage() {
+  imageViewer = new ImageViewer({
+    onChange: () => {
+      renderTabs();
+      updateBreadcrumb();
+      updateStatus();
+      updateWindowTitle();
+      persistSession();
+    },
   });
 }
 
@@ -476,6 +503,30 @@ function addUntitledTab(name, content = '', { activate = true, dirty = false } =
   return tab;
 }
 
+function addImageTab(path, { activate = true, blob = null, name = null } = {}) {
+  const tab = {
+    id: nextTabId(),
+    kind: 'image',
+    path,
+    name: name || baseName(path),
+    size: blob ? blob.size : 0,
+    mtime: 0,
+    // Files dropped without an absolute path are kept in memory only.
+    blob,
+  };
+  state.tabs.push(tab);
+  if (path) {
+    api.stat(path).then((info) => {
+      tab.size = info.size || 0;
+      tab.mtime = info.mtime || 0;
+      if (tab.id === state.activeId) updateStatus();
+    }).catch(() => { /* the viewer will report a load error if needed */ });
+  }
+  if (activate) activateTab(tab.id);
+  else renderTabs();
+  return tab;
+}
+
 function onDocChange(tab) {
   if (suppressDocEvents) return;
   updateTabVisual(tab);
@@ -520,11 +571,17 @@ function newFile() {
 
 async function openFile(path, { line = 0, ch = 1, length = 0, reveal = true } = {}) {
   if (!path) return null;
-  const existing = state.tabs.find((t) => t.kind === 'editor' && t.path && samePath(t.path, path));
+  const existing = state.tabs.find((t) => t.path && samePath(t.path, path));
   if (existing) {
     activateTab(existing.id);
-    if (line) focusPosition(existing, line, ch, length);
+    if (existing.kind === 'editor' && line) focusPosition(existing, line, ch, length);
     return existing;
+  }
+  if (isImagePath(path)) {
+    const tab = addImageTab(path, { activate: true });
+    addRecentFile(path);
+    if (state.root && reveal) explorer.reveal(path).catch(() => {});
+    return tab;
   }
   try {
     const data = await api.read(path);
@@ -564,7 +621,7 @@ function focusPosition(tab, line, ch, length = 0) {
 function activateTab(id, { focus = true } = {}) {
   const tab = state.tabs.find((t) => t.id === id);
   if (!tab) return;
-  const pane = tab.kind === 'editor' ? 'editor' : 'compare';
+  const pane = tab.kind === 'editor' ? 'editor' : (tab.kind === 'image' ? 'image' : 'compare');
   if (state.activeId === id && state.activePane === pane) {
     if (pane === 'editor' && focus) editor.focus();
     return;
@@ -577,6 +634,10 @@ function activateTab(id, { focus = true } = {}) {
     applyPreview(tab);
     if (focus) setTimeout(() => editor.focus(), 10);
     updateCursor(editor.cm);
+  } else if (tab.kind === 'image') {
+    showPane('image');
+    applyPreview(null);
+    imageViewer.show(tab);
   } else {
     showPane('compare');
     applyPreview(null);
@@ -601,7 +662,9 @@ function showPane(which) {
   dom.welcome.hidden = which !== 'welcome';
   dom.editorPane.hidden = which !== 'editor';
   dom.comparePane.hidden = which !== 'compare';
+  if (dom.imagePane) dom.imagePane.hidden = which !== 'image';
   if (which === 'editor') requestAnimationFrame(() => editor.refresh());
+  if (which === 'image' && imageViewer) requestAnimationFrame(() => imageViewer.applyView());
 }
 
 function showWelcome() {
@@ -733,6 +796,7 @@ async function closeTab(id, { force = false } = {}) {
   clearTimeout(autoSaveTimers.get(id));
   autoSaveTimers.delete(id);
   if (tab.kind === 'compare') compareView.dispose(tab);
+  else if (tab.kind === 'image') imageViewer.dispose(tab);
   else tab.doc.cm = null;
 
   if (wasActive) {
@@ -962,7 +1026,15 @@ async function setRoot(dir, { silent = false } = {}) {
   await explorer.setRoot(dir);
   addRecentRoot(dir);
   persistSession();
-  if (!silent) toast(`已打开文件夹：${baseName(dir)}`, 'success', 1600);
+  if (!silent) {
+    // Opening a folder from the welcome page / toolbar should reveal it in
+    // the left explorer instead of silently changing the root in the background.
+    settings.sidebarVisible = true;
+    saveSettings();
+    switchSidebar('explorer');
+    applySettings();
+    toast(`已打开文件夹：${baseName(dir)}`, 'success', 1600);
+  }
   if (dom.welcome && !dom.welcome.hidden) renderWelcome();
 }
 
@@ -1030,9 +1102,11 @@ function renderTabs() {
     const isActive = tab.id === state.activeId;
     const dirty = isDirty(tab);
     const isCompare = tab.kind === 'compare';
-    const iconName = isCompare
-      ? (tab.compare.mode === 'folders' ? 'folder-tree' : 'git-compare')
-      : iconForTab(tab.path, tab.name);
+    const iconName = tab.kind === 'image'
+      ? 'file-image'
+      : (isCompare
+        ? (tab.compare.mode === 'folders' ? 'folder-tree' : 'git-compare')
+        : iconForTab(tab.path, tab.name));
     const el = h('div', {
       class: `tab${isActive ? ' active' : ''}${dirty ? ' dirty' : ''}${isCompare ? ' compare-tab' : ''}`,
       dataset: { id: tab.id },
@@ -1088,6 +1162,11 @@ function showTabMenu(e, tab) {
       items.push({ label: '复制路径', icon: 'copy', action: () => copyText(tab.path) });
       items.push({ label: '在资源管理器中显示', icon: 'folder-open', action: () => api.reveal(tab.path).catch((err) => toast(err.message, 'error')) });
     }
+  } else if (tab.kind === 'image') {
+    if (tab.path) {
+      items.push({ label: '复制路径', icon: 'copy', action: () => copyText(tab.path) });
+      items.push({ label: '在资源管理器中显示', icon: 'folder-open', action: () => api.reveal(tab.path).catch((err) => toast(err.message, 'error')) });
+    }
   } else {
     items.push({ label: '重新比较', icon: 'refresh-cw', action: () => compareView.reload(tab) });
     items.push({ label: '交换左右', icon: 'arrow-left-right', action: () => compareView.swap(tab) });
@@ -1116,6 +1195,13 @@ function updateBreadcrumb() {
       el.appendChild(h('span', { class: 'crumb-file', text: tab.name }));
       el.appendChild(h('span', { class: 'crumb-badge', text: '未保存' }));
     }
+  } else if (tab.kind === 'image') {
+    el.appendChild(h('span', { class: 'crumb-icon' }, icon('file-image')));
+    if (tab.path) {
+      el.appendChild(h('span', { class: 'crumb-dir', title: tab.path, text: dirName(tab.path) }));
+      el.appendChild(h('span', { class: 'crumb-sep', text: '›' }));
+    }
+    el.appendChild(h('span', { class: 'crumb-file', text: tab.name || baseName(tab.path) }));
   } else {
     el.appendChild(h('span', { class: 'crumb-icon' }, icon(tab.compare.mode === 'files' ? 'git-compare' : 'folder-tree')));
     el.appendChild(h('span', { class: 'crumb-dir', title: tab.compare.left, text: dirName(tab.compare.left) }));
@@ -1188,6 +1274,19 @@ function updateStatus() {
     dom.statSize.textContent = `${tab.doc.lineCount().toLocaleString()} 行`;
     dom.statSize.title = '当前行数';
     dom.statDirty.hidden = !isDirty(tab);
+  } else if (tab.kind === 'image') {
+    toggle(dom.statCursor, false);
+    toggle(dom.statSel, false);
+    toggle(dom.statIndent, false);
+    toggle(dom.statEncoding, false);
+    toggle(dom.statEol, false);
+    toggle(dom.statLang, true);
+    toggle(dom.statSize, true);
+    dom.statLang.textContent = '图片预览';
+    dom.statSize.textContent = tab.size ? formatBytes(tab.size) : '';
+    dom.statSize.title = '文件大小';
+    dom.statusPath.textContent = tab.path || tab.name;
+    dom.statusPath.title = tab.path || '';
   } else {
     toggle(dom.statCursor, false);
     toggle(dom.statSel, false);
@@ -1830,7 +1929,7 @@ function runCommand(id) {
 
 async function chooseAndOpenFile() {
   const tab = activeTab();
-  const start = tab && tab.kind === 'editor' && tab.path ? dirName(tab.path) : (state.root || state.home);
+  const start = tab && tab.path ? dirName(tab.path) : (state.root || state.home);
   const path = await pickPath({ mode: 'file', title: '打开文件', start });
   if (path) openFile(path);
 }
@@ -2751,6 +2850,20 @@ function droppedPath(file) {
 }
 
 const TEXT_DROP_RE = /\.(txt|md|markdown|json|jsonc|ya?ml|toml|ini|cfg|conf|env|log|csv|tsv|xml|html?|css|scss|less|js|mjs|cjs|ts|jsx|tsx|py|go|rs|java|c|h|cpp|hpp|cs|php|rb|sh|bat|cmd|ps1|sql|diff|patch)$/i;
+const IMAGE_MIME_RE = /^image\/(png|apng|jpeg|gif|bmp|webp|svg\+xml|x-icon|avif|tiff)$/i;
+
+// Dropped files from another app may lack a useful filename, but still carry
+// a reliable MIME type. PNGs in particular arrive as `image/png` blobs.
+function droppedImage(file) {
+  if (isImagePath(file.name || '')) return true;
+  return IMAGE_MIME_RE.test(file.type || '');
+}
+
+function droppedImageName(file) {
+  if (file.name && /\.[^.]+$/.test(file.name)) return file.name;
+  const ext = String(file.type || '').split('/').pop() || 'png';
+  return `图片.${ext.replace('+', '-')}`;
+}
 
 async function openDroppedItems(files) {
   let openedFiles = 0;
@@ -2761,8 +2874,13 @@ async function openDroppedItems(files) {
   for (const file of files.slice(0, 16)) {
     const path = droppedPath(file);
     if (!path) {
-      // No absolute path available; still allow plain text content to open.
-      if (file.size <= 2 * 1024 * 1024 && TEXT_DROP_RE.test(file.name || '')) {
+      // The webview does not expose absolute paths for dropped files. Images
+      // can still be shown straight from the File object.
+      if (droppedImage(file)) {
+        addImageTab(null, { blob: file, name: droppedImageName(file) });
+        openedFiles++;
+      } else if (file.size <= 2 * 1024 * 1024 && TEXT_DROP_RE.test(file.name || '')) {
+        // Plain text content can be opened without a path as well.
         try {
           const text = await file.text();
           addUntitledTab(file.name, text, { dirty: true });
@@ -2782,12 +2900,22 @@ async function openDroppedItems(files) {
         await setRoot(path);
         openedFolders++;
       } else {
-        const tab = await openFile(path);
+        let tab = null;
+        try { tab = await openFile(path); } catch { /* try dropped bytes below */ }
+        if (!tab && droppedImage(file)) tab = addImageTab(null, { blob: file, name: droppedImageName(file) });
         if (tab) openedFiles++;
         else skipped++;
       }
     } catch {
-      skipped++;
+      // A failed stat must not block an image: raw bytes can still be loaded.
+      if (droppedImage(file) || isImagePath(path)) {
+        let tab = null;
+        try { tab = await openFile(path); } catch { /* use dropped bytes */ }
+        if (!tab) tab = addImageTab(null, { blob: file, name: droppedImageName(file) });
+        openedFiles++;
+      } else {
+        skipped++;
+      }
     }
   }
 
@@ -2821,7 +2949,17 @@ async function openDroppedPaths(paths) {
         else skipped++;
       }
     } catch {
-      skipped++;
+      if (isImagePath(path)) {
+        try {
+          const tab = await openFile(path);
+          if (tab) openedFiles++;
+          else skipped++;
+        } catch {
+          skipped++;
+        }
+      } else {
+        skipped++;
+      }
     }
   }
 
@@ -2840,7 +2978,7 @@ function initDragAndDrop() {
     h('div', { class: 'drop-card' },
       h('div', { class: 'drop-icon' }, icon('folder-open')),
       h('strong', {}, '松开以打开'),
-      h('span', {}, '文件会在编辑器中打开，文件夹会载入资源管理器')
+      h('span', {}, '文本与图片会直接打开，文件夹会载入资源管理器')
     )
   );
   document.body.appendChild(overlay);
@@ -2929,6 +3067,15 @@ function initGlobalShortcuts() {
     const mod = e.ctrlKey || e.metaKey;
     const key = e.key.toLowerCase();
     const pane = state.activePane;
+    const typing = /^(INPUT|TEXTAREA)$/.test(e.target?.tagName || '') || !!e.target?.isContentEditable;
+
+    if (pane === 'image' && !typing) {
+      if (e.key === 'ArrowLeft') { e.preventDefault(); imageViewer?.step(-1); return; }
+      if (e.key === 'ArrowRight') { e.preventDefault(); imageViewer?.step(1); return; }
+      if (e.key === '+' || e.key === '=') { e.preventDefault(); imageViewer?.zoom(1.25); return; }
+      if (e.key === '-') { e.preventDefault(); imageViewer?.zoom(0.8); return; }
+      if (e.key === '0') { e.preventDefault(); imageViewer?.fit(); return; }
+    }
 
     if (e.key === 'F1') { e.preventDefault(); openShortcuts(); return; }
 

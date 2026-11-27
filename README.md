@@ -4,6 +4,7 @@
 
 - 多标签文本 / 代码编辑器，语法高亮、查找替换、编码与换行符处理
 - Markdown 实时预览、JSON 格式化与高亮视图，覆盖常见的文本 / 配置文件格式
+- 图片查看：支持 PNG / JPEG / GIF / WebP / SVG 等，← / → 在同目录图片间切换，可缩放与平移
 - 文件并排 / 行内差异对比，行级 + 词级高亮
 - 文件夹递归对比，左右两栏按路径对齐，支持过滤、单文件与批量同步
 - **Everything 式快速查找文件**：后台建立文件名索引，跨文件夹、跨磁盘即时搜索
@@ -80,7 +81,9 @@ $env:FILEDOCK_INDEX_MAX = "1000000"
 
 ## 编辑器
 
-- CodeMirror 5：语法高亮、括号匹配、自动补全括号、代码折叠、当前行高亮
+- CodeMirror 5：语法高亮、括号匹配、自动补全括号、当前行高亮
+- 代码折叠：点击行号右侧的折叠标记，或按 `Ctrl+Shift+[` / `Ctrl+Shift+]`，
+  可折叠括号块、多行注释、XML/HTML 标签、Markdown 标题与缩进块；`Alt+Shift+0` 全部展开
 - 多标签、未保存标记、可选自动保存、会话恢复
 - 编码识别：UTF-8、UTF-8 BOM、UTF-16 LE/BE、GBK（读取）
 - 换行符切换：LF / CRLF / CR
@@ -91,6 +94,15 @@ $env:FILEDOCK_INDEX_MAX = "1000000"
 - Markdown 预览：打开 `.md` 后点工具栏的眼睛按钮，或按 **Ctrl + Shift + V**，
   右侧实时渲染标题、列表、代码块、表格与引用
 - JSON 预览：`.json` / `.jsonc` 可切换为高亮视图，并提示是否有效、对象键数量
+
+## 图片查看
+
+直接打开图片文件（或从资源管理器 / 快速查找中打开）即可进入图片标签页：
+
+- 支持 PNG / APNG、JPEG、GIF、BMP、WebP、SVG、ICO、AVIF、TIFF
+- 从资源管理器拖入图片即可打开；能取到路径时会加载同目录图片列表
+- `←` / `→` 或工具栏箭头切换同目录下的上一张 / 下一张，标签页名称与路径同步更新
+- 滚轮或 `+` / `-` 缩放，`0` 恢复适应窗口；缩放后可按住拖动平移，双击切换原始大小
 
 ## 文件与文件夹对比
 
@@ -116,6 +128,10 @@ $env:FILEDOCK_INDEX_MAX = "1000000"
 | 下一个 / 上一个差异 | Alt + ↓ / Alt + ↑ |
 | 显示 / 隐藏侧边栏 | Ctrl + B |
 | 预览 Markdown / JSON | Ctrl + Shift + V |
+| 折叠 / 展开当前块 | Ctrl + Shift + [ / Ctrl + Shift + ] |
+| 全部展开 | Alt + Shift + 0 |
+| 上一张 / 下一张图片 | ← / →（图片标签页） |
+| 图片缩小 / 放大 / 适应窗口 | - / + / 0（图片标签页） |
 | 设置 / 快捷键帮助 | Ctrl + , / F1 |
 
 ## 安全说明
@@ -154,7 +170,8 @@ public/
   css/app.css             主题与全部样式
   js/app.js               主控制器、菜单、命令、快速查找 UI
   js/bridge.js            桌面窗口 / 拖放桥（仅桌面版生效）
-  js/editor.js            CodeMirror 封装
+  js/editor.js            CodeMirror 封装、语法与折叠配置
+  js/image.js             图片查看器：加载、缩放、同目录切换
   js/compare.js           文件 / 文件夹对比视图
   js/explorer.js          资源树与文件操作
   js/diff.js              行级 / 词级 diff

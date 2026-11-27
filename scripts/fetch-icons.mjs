@@ -18,6 +18,7 @@ const names = [
   'align-left', 'text-cursor-input', 'mouse-pointer-click', 'laptop', 'hard-drive',
   'circle-check', 'circle-x', 'circle-alert', 'loader-circle', 'clock', 'history',
   'file-search', 'folder-search', 'corner-down-left', 'equal', 'diff', 'merge',
+  'image', 'file-image', 'zoom-in', 'zoom-out', 'scan',
 ];
 
 const wanted = [...new Set(names)];

@@ -25,6 +25,7 @@ function categoryOf(ext) {
 }
 
 function iconFor(ext) {
+  if (['png', 'apng', 'jpg', 'jpeg', 'jpe', 'gif', 'bmp', 'webp', 'svg', 'ico', 'avif', 'tif', 'tiff'].includes(ext)) return 'file-image';
   if (['json', 'jsonc'].includes(ext)) return 'braces';
   if (['md', 'markdown', 'txt', 'log', 'rst'].includes(ext)) return 'file-text';
   if (['js', 'mjs', 'cjs', 'jsx', 'ts', 'tsx', 'py', 'html', 'htm', 'css', 'scss', 'less', 'java', 'c', 'cpp', 'cs', 'go', 'rs', 'php', 'sql', 'sh', 'bash', 'ps1'].includes(ext)) return 'file-code';

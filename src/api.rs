@@ -71,6 +71,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/fs/list", get(api_list))
         .route("/api/fs/stat", get(api_stat))
         .route("/api/fs/read", get(api_read))
+        .route("/api/fs/raw", get(api_raw))
         .route("/api/fs/files", get(api_files))
         .route("/api/fs/write", post(api_write))
         .route("/api/fs/mkdir", post(api_mkdir))
@@ -302,6 +303,67 @@ async fn api_read(
     let file = fsutil::resolve_path(path_arg(&q), state.allowed_root.as_deref())?;
     let data = blocking(move || fsutil::read_text_file(&file)).await?;
     Ok(Json(serde_json::to_value(data)?))
+}
+
+/// Serve the raw bytes of an image so the webview can display it in an <img>.
+/// The token guard still applies: callers must send `x-app-token` (see api.js).
+async fn api_raw(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let file = match fsutil::resolve_path(path_arg(&q), state.allowed_root.as_deref()) {
+        Ok(path) => path,
+        Err(err) => return err.into_response(),
+    };
+    let mime = match image_mime(&file) {
+        Some(mime) => mime,
+        None => return ApiError::new(415, "不支持的图片格式").into_response(),
+    };
+    let file_clone = file.clone();
+    let bytes = match blocking(move || {
+        let meta = std::fs::metadata(&file_clone)?;
+        if meta.is_dir() {
+            return Err(ApiError::bad_request("这是一个文件夹"));
+        }
+        if meta.len() > 128 * 1024 * 1024 {
+            return Err(ApiError::new(413, "图片超过 128MB，无法预览"));
+        }
+        Ok(std::fs::read(&file_clone)?)
+    })
+    .await
+    {
+        Ok(bytes) => bytes,
+        Err(err) => return err.into_response(),
+    };
+
+    let mut response = Response::new(Body::from(bytes));
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+fn image_mime(path: &std::path::Path) -> Option<&'static str> {
+    let ext = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    Some(match ext.as_str() {
+        "png" | "apng" => "image/png",
+        "jpg" | "jpeg" | "jpe" => "image/jpeg",
+        "gif" => "image/gif",
+        "bmp" => "image/bmp",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "ico" => "image/x-icon",
+        "avif" => "image/avif",
+        "tif" | "tiff" => "image/tiff",
+        _ => return None,
+    })
 }
 
 async fn api_files(

@@ -1,5 +1,22 @@
 /** CodeMirror wrapper: languages, per-tab documents, view state. */
 
+// CodeMirror's default `fold.auto` only looks at helpers declared by each
+// mode. Combine every shipped finder so the gutter can fold braces, comments,
+// XML/HTML tags, Markdown headings and indented blocks in the same document.
+const FOLD_FINDERS = [
+  CodeMirror.fold.xml,
+  CodeMirror.fold.markdown,
+  CodeMirror.fold.brace,
+  CodeMirror.fold['brace-paren'],
+  CodeMirror.fold.comment,
+  CodeMirror.fold.import,
+  CodeMirror.fold.include,
+  CodeMirror.fold.indent,
+].filter(Boolean);
+const FOLD_RANGE_FINDER = FOLD_FINDERS.length > 1
+  ? CodeMirror.fold.combine(...FOLD_FINDERS)
+  : FOLD_FINDERS[0];
+
 const LANG_BY_EXT = {
   js: ['javascript', 'JavaScript', { jsx: true }],
   mjs: ['javascript', 'JavaScript', { jsx: true }],
@@ -32,6 +49,11 @@ const LANG_BY_EXT = {
   hpp: ['text/x-c++src', 'C++ Header'],
   java: ['text/x-java', 'Java'],
   cs: ['text/x-csharp', 'C#'],
+  kt: ['text/x-kotlin', 'Kotlin'],
+  kts: ['text/x-kotlin', 'Kotlin Script'],
+  scala: ['text/x-scala', 'Scala'],
+  m: ['text/x-objectivec', 'Objective-C'],
+  mm: ['text/x-objectivec', 'Objective-C++'],
   go: ['go', 'Go'],
   rs: ['rust', 'Rust'],
   php: ['php', 'PHP'],
@@ -111,6 +133,7 @@ export class FileDockEditor {
       autoCloseBrackets: true,
       autoCloseTags: true,
       foldGutter: true,
+      foldOptions: { rangeFinder: FOLD_RANGE_FINDER },
       gutters: ['CodeMirror-linenumbers', 'CodeMirror-foldgutter'],
       highlightSelectionMatches: { showToken: /[\w$]+/, annotateScrollbar: false },
       showTrailingSpace: false,
@@ -130,6 +153,9 @@ export class FileDockEditor {
         'Alt-Up': (cm) => moveLines(cm, -1),
         'Alt-Down': (cm) => moveLines(cm, 1),
         'Ctrl-Shift-K': (cm) => deleteLines(cm),
+        'Ctrl-Shift-[': 'fold',
+        'Ctrl-Shift-]': 'unfold',
+        'Alt-Shift-0': 'unfoldAll',
       },
     });
     this.cm.setSize('100%', '100%');
