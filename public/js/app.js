@@ -56,6 +56,7 @@ const DEFAULT_SETTINGS = {
   restore: true,
   sidebarWidth: 276,
   sidebarVisible: true,
+  previewWidth: 0,
   search: { caseSensitive: false, wholeWord: false, regex: false },
   compare: { ...DEFAULT_COMPARE_OPTIONS },
 };
@@ -164,6 +165,8 @@ function cacheDom() {
   dom.editorPane = $('editorPane');
   dom.comparePane = $('comparePane');
   dom.imagePane = $('imagePane');
+  dom.previewHost = $('previewHost');
+  dom.previewResizer = $('previewResizer');
   dom.sidebar = $('sidebar');
   dom.resizer = $('sidebarResizer');
   dom.menubar = $('menubar');
@@ -223,6 +226,9 @@ function applySettings() {
     dom.sidebar.hidden = !settings.sidebarVisible;
   }
   if (dom.resizer) dom.resizer.hidden = !settings.sidebarVisible;
+  if (dom.previewHost && settings.previewWidth > 0) {
+    dom.previewHost.style.flexBasis = settings.previewWidth + 'px';
+  }
   const sideBtn = $('btnSidebar');
   if (sideBtn) sideBtn.classList.toggle('active', settings.sidebarVisible);
   if (editor) {
@@ -466,6 +472,8 @@ function addEditorTab(path, data, { activate = true, cursor = null, scroll = nul
     cursor: cursor || { line: 0, ch: 0 },
     scroll: scroll || { left: 0, top: 0 },
   };
+  // Markdown files open with the preview pane on by default.
+  if (lang && (lang.key === 'md' || lang.key === 'markdown')) tab.preview = true;
   if (cursor) doc.setCursor(cursor);
   doc.on('change', () => onDocChange(tab));
   state.tabs.push(tab);
@@ -496,6 +504,8 @@ function addUntitledTab(name, content = '', { activate = true, dirty = false } =
     cursor: { line: 0, ch: 0 },
     scroll: { left: 0, top: 0 },
   };
+  // Dropped/new .md files also open with the preview pane on by default.
+  if (lang && (lang.key === 'md' || lang.key === 'markdown')) tab.preview = true;
   doc.on('change', () => onDocChange(tab));
   state.tabs.push(tab);
   if (activate) activateTab(tab.id);
@@ -1371,6 +1381,7 @@ function applyPreview(tab) {
   const active = !!supported && !!tab.preview;
 
   if (dom.editorPane) dom.editorPane.classList.toggle('preview', active);
+  if (dom.previewResizer) dom.previewResizer.hidden = !active;
   if (host) {
     host.hidden = !active;
     if (active) {
@@ -3054,6 +3065,41 @@ function initResizer() {
     dom.resizer.addEventListener('pointerup', up);
     void dragging;
   });
+
+  // Divider between the editor and the Markdown/JSON preview.
+  if (dom.previewResizer && dom.previewHost) {
+    dom.previewResizer.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      const startX = e.clientX;
+      const startW = dom.previewHost.getBoundingClientRect().width;
+      const paneW = dom.editorPane.getBoundingClientRect().width;
+      dom.previewResizer.setPointerCapture(e.pointerId);
+      dom.previewResizer.classList.add('dragging');
+      const move = (ev) => {
+        // Dragging the divider right makes the preview narrower.
+        let width = startW - (ev.clientX - startX);
+        width = Math.max(160, Math.min(Math.max(160, paneW - 160), width));
+        settings.previewWidth = Math.round(width);
+        dom.previewHost.style.flexBasis = settings.previewWidth + 'px';
+      };
+      const up = () => {
+        dom.previewResizer.classList.remove('dragging');
+        dom.previewResizer.removeEventListener('pointermove', move);
+        dom.previewResizer.removeEventListener('pointerup', up);
+        saveSettings();
+        editor.refresh();
+      };
+      dom.previewResizer.addEventListener('pointermove', move);
+      dom.previewResizer.addEventListener('pointerup', up);
+    });
+    // Double-click restores the default 50/50 split.
+    dom.previewResizer.addEventListener('dblclick', () => {
+      settings.previewWidth = 0;
+      dom.previewHost.style.flexBasis = '';
+      saveSettings();
+      editor.refresh();
+    });
+  }
 }
 
 function initGlobalShortcuts() {

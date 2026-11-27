@@ -29,13 +29,21 @@ function safeUrl(url) {
 
 function inline(text) {
   const codes = [];
-  let out = escapeHtml(text);
 
-  // Inline code first, so its content is not touched by the other rules.
-  out = out.replace(/`([^`\n]+)`/g, (_m, code) => {
-    codes.push(code);
+  // Inline code first, on the raw text, so its content is stored already
+  // escaped and is immune to every rule below (including the <br> exception).
+  let out = String(text).replace(/`([^`\n]+)`/g, (_m, code) => {
+    codes.push(escapeHtml(code));
     return `\u0000${codes.length - 1}\u0000`;
   });
+  out = escapeHtml(out);
+
+  // Markdown documents commonly use <br> for line breaks inside table cells.
+  // Keep that single, harmless tag as real markup; everything else stays
+  // escaped, so a document still cannot inject scripts or arbitrary HTML.
+  // Restoring it here (before the URL rule) also gives the auto-linker a '<'
+  // to stop at, so each URL on its own line becomes its own link.
+  out = out.replace(/&lt;br\s*\/?&gt;/gi, '<br>');
 
   out = out.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+&quot;[^&]*&quot;)?\)/g,
     (_m, alt, url) => `<span class="md-image">${alt || url}</span>`);
@@ -59,7 +67,11 @@ function inline(text) {
 }
 
 const LIST_RE = /^ {0,3}([-*+]|\d+\.)\s+(.*)$/;
-const TABLE_SEP_RE = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/;
+// A GFM delimiter row: one or more dash/colon cells. A single dash per cell is
+// valid (e.g. |-|-|), and a one-column table (| --- |) is valid too. A pipe is
+// required somewhere so a plain horizontal rule (---) is not mistaken for one.
+const TABLE_SEP_RE = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
+const isTableSep = (line) => line.includes('|') && TABLE_SEP_RE.test(line);
 
 function splitTableRow(line) {
   let body = line.trim();
@@ -150,7 +162,7 @@ export function markdownToHtml(source) {
     }
 
     // GitHub-style table: header row followed by a separator row.
-    if (line.includes('|') && i + 1 < lines.length && TABLE_SEP_RE.test(lines[i + 1])) {
+    if (line.includes('|') && i + 1 < lines.length && isTableSep(lines[i + 1])) {
       flushAll();
       const head = splitTableRow(line);
       const rows = [];

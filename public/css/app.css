@@ -2080,12 +2080,20 @@ body.desktop #app { border-radius: 0; }
 #editorPane { display: flex; }
 #editorHost { flex: 1 1 auto; min-width: 0; }
 
+#previewResizer {
+  flex: 0 0 6px;
+  cursor: col-resize;
+  background: var(--border);
+  position: relative;
+  z-index: 2;
+}
+#previewResizer:hover, #previewResizer.dragging { background: var(--accent); }
+
 .preview-host {
   flex: 0 0 50%;
   min-width: 0;
   overflow: auto;
   padding: 20px 24px 90px;
-  border-left: 1px solid var(--border);
   background: var(--bg);
   overscroll-behavior: contain;
 }
@@ -2150,8 +2158,8 @@ body.desktop #app { border-radius: 0; }
 .markdown-body li { margin: 0.25em 0; }
 .markdown-body hr { margin: 1.4em 0; border: 0; border-top: 1px solid var(--border); }
 .markdown-body table { border-collapse: collapse; margin: 0.9em 0; width: 100%; font-size: 12.5px; }
-.markdown-body th, .markdown-body td { border: 1px solid var(--border); padding: 6px 10px; text-align: left; }
-.markdown-body th { background: var(--bg-elev2); color: var(--text); font-weight: 600; }
+.markdown-body th, .markdown-body td { border: 1px solid var(--border); padding: 6px 10px; text-align: left; overflow-wrap: anywhere; }
+.markdown-body th { background: var(--bg-elev2); color: var(--text); font-weight: 600; white-space: nowrap; }
 .markdown-body tr:nth-child(even) td { background: rgba(255, 255, 255, 0.015); }
 .markdown-body del { color: var(--muted); }
 .markdown-body .md-image {
