@@ -178,6 +178,24 @@ pub fn force_close(window: &WebviewWindow, state: &AppState) {
     let _ = window.destroy();
 }
 
+/// WebView2 keeps browser shortcuts such as Ctrl+F / Ctrl+P / F5 for itself and
+/// shows its own find bar at the top of the window. They cannot be cancelled
+/// from page JavaScript, so turn them off at the WebView2 level and let the
+/// application handle those keys instead.
+#[cfg(windows)]
+fn disable_browser_accelerators(window: &WebviewWindow) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings3;
+    use windows::core::Interface;
+
+    let _ = window.with_webview(|webview| unsafe {
+        let Ok(core) = webview.controller().CoreWebView2() else { return };
+        let Ok(settings) = core.Settings() else { return };
+        if let Ok(settings3) = settings.cast::<ICoreWebView2Settings3>() {
+            let _ = settings3.SetAreBrowserAcceleratorKeysEnabled(false);
+        }
+    });
+}
+
 pub fn create_main_window(
     app: &AppHandle,
     state: &Arc<AppState>,
@@ -207,6 +225,8 @@ pub fn create_main_window(
     }
 
     let window = builder.build()?;
+    #[cfg(windows)]
+    disable_browser_accelerators(&window);
     if saved.maximized {
         let _ = window.maximize();
         state.was_maximized.store(true, Ordering::SeqCst);

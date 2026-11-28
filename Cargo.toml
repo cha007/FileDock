@@ -25,6 +25,12 @@ dirs = "6"
 getrandom = "0.2"
 percent-encoding = "2"
 
+[target.'cfg(windows)'.dependencies]
+# Used to turn off WebView2's own Ctrl+F / Ctrl+P / F5 accelerators so the
+# app can handle those shortcuts itself (see window.rs).
+webview2-com = "=0.39.1"
+windows = "=0.62.2"
+
 [profile.release]
 opt-level = "s"
 lto = true

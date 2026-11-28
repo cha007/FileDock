@@ -119,7 +119,7 @@ export function isBinaryExt(ext) {
 }
 
 export class FileDockEditor {
-  constructor({ textarea, onChange, onCursor, onFocus }) {
+  constructor({ textarea, onChange, onCursor, onFocus, onFind, onFindNext, onReplaceAll }) {
     this.cm = CodeMirror.fromTextArea(textarea, {
       value: '',
       theme: 'filedock',
@@ -140,12 +140,11 @@ export class FileDockEditor {
       cursorBlinkRate: 520,
       scrollbarStyle: 'native',
       extraKeys: {
-        'Ctrl-F': 'find',
-        'Ctrl-H': 'replace',
-        'Shift-Ctrl-F': 'replace',
-        'Ctrl-G': 'findNext',
-        'Shift-Ctrl-G': 'findPrev',
-        'Shift-Ctrl-R': 'replaceAll',
+        'Ctrl-F': () => onFind && onFind(false),
+        'Ctrl-H': () => onFind && onFind(true),
+        'Ctrl-G': () => onFindNext && onFindNext(1),
+        'Shift-Ctrl-G': () => onFindNext && onFindNext(-1),
+        'Shift-Ctrl-R': () => onReplaceAll && onReplaceAll(),
         'Ctrl-/': 'toggleComment',
         'Ctrl-Shift-/': 'toggleComment',
         'Ctrl-D': (cm) => duplicateLines(cm),

@@ -1,5 +1,6 @@
 import { api, config } from './api.js';
 import { FileDockEditor, languageFor, duplicateLines, deleteLines } from './editor.js';
+import { FindBar } from './findbar.js';
 import { previewKind, renderPreview } from './preview.js';
 import { ImageViewer, isImagePath } from './image.js';
 import { CompareView, DEFAULT_COMPARE_OPTIONS, DEFAULT_FOLDER_STATE } from './compare.js';
@@ -109,6 +110,7 @@ const autoSaveTimers = new Map();
 const searchCollapsed = new Set();
 let suppressDocEvents = false;
 let editor = null;
+let findBar = null;
 let explorer = null;
 let compareView = null;
 let imageViewer = null;
@@ -126,6 +128,7 @@ async function init() {
   applyTheme();
   loadRecents();
   initEditor();
+  initFindBar();
   initImage();
   initCompare();
   initExplorer();
@@ -401,7 +404,14 @@ function initEditor() {
     onChange: null,
     onCursor: (cm) => updateCursor(cm),
     onFocus: null,
+    onFind: (replace) => openFind(replace),
+    onFindNext: (dir) => (findBar && findBar.visible ? findBar.findNext(dir) : openFind(false)),
+    onReplaceAll: () => { if (!findBar) return; if (!findBar.visible) openFind(true); findBar.replaceAll(); },
   });
+}
+
+function initFindBar() {
+  findBar = new FindBar({ cm: editor.cm, host: $('editorHost') });
 }
 
 function initImage() {
@@ -641,6 +651,7 @@ function activateTab(id, { focus = true } = {}) {
   if (tab.kind === 'editor') {
     showPane('editor');
     editor.activate(tab);
+    if (findBar) findBar.refresh();
     applyPreview(tab);
     if (focus) setTimeout(() => editor.focus(), 10);
     updateCursor(editor.cm);
@@ -1955,12 +1966,11 @@ function execEditor(cmd) {
 }
 
 function openFind(replace) {
-  if (!activeEditorTab()) {
+  if (!activeEditorTab() || !findBar) {
     toast('请先打开一个文件', 'info', 1500);
     return;
   }
-  editor.focus();
-  editor.cm.execCommand(replace ? 'replace' : 'find');
+  findBar.open(!!replace);
 }
 
 async function copyText(text) {
@@ -2158,9 +2168,25 @@ function openQuickOpen() {
     );
   }
 
-  function render() {
+  // Results stream in while the index is being built. Rebuild the list without
+  // yanking the user back to the top: keep the current scroll offset unless the
+  // caller explicitly asks to reveal the selected row (arrow-key navigation).
+  function render({ ensureVisible = false } = {}) {
     const q = query();
     const items = q ? files : recentItems();
+    const prevScroll = results.scrollTop;
+    // Remember which row is at the top edge so the viewed file stays put even
+    // when newly indexed results are inserted above it.
+    let anchorPath = '';
+    let anchorDelta = 0;
+    if (!ensureVisible && prevScroll > 0) {
+      const top = results.getBoundingClientRect().top;
+      const anchor = Array.from(results.children).find((el) => el.getBoundingClientRect().bottom > top + 2);
+      if (anchor) {
+        anchorPath = anchor.title;
+        anchorDelta = anchor.getBoundingClientRect().top - top;
+      }
+    }
     sel = items.length ? Math.min(Math.max(sel, 0), items.length - 1) : 0;
     results.replaceChildren();
 
@@ -2198,8 +2224,19 @@ function openQuickOpen() {
         : `${matched.toLocaleString()}${capped ? '+' : ''} 个匹配${hasMore ? '（显示前 ' + items.length + ' 个）' : ''} · ↑↓ 选择 · Enter 打开 · Shift+Enter 定位`)
       : `最近打开的文件 · 输入关键词搜索 ${finderScopeName(scope)}`;
 
-    const selected = results.querySelector('.palette-row.selected');
-    if (selected) selected.scrollIntoView({ block: 'nearest' });
+    if (ensureVisible) {
+      const selected = results.querySelector('.palette-row.selected');
+      if (selected) selected.scrollIntoView({ block: 'nearest' });
+    } else {
+      results.scrollTop = prevScroll;
+      if (anchorPath) {
+        const anchor = Array.from(results.children).find((el) => el.title === anchorPath);
+        if (anchor) {
+          const delta = (anchor.getBoundingClientRect().top - results.getBoundingClientRect().top) - anchorDelta;
+          if (delta) results.scrollTop += delta;
+        }
+      }
+    }
   }
 
   function schedulePoll() {
@@ -2279,6 +2316,7 @@ function openQuickOpen() {
   input.addEventListener('input', () => {
     sel = 0;
     render();
+    results.scrollTop = 0; // 新查询是一个全新的列表，从头开始看
     searchSoon();
   });
 
@@ -2287,11 +2325,11 @@ function openQuickOpen() {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       sel = Math.min(items.length - 1, sel + 1);
-      render();
+      render({ ensureVisible: true });
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       sel = Math.max(0, sel - 1);
-      render();
+      render({ ensureVisible: true });
     } else if (e.key === 'Enter') {
       e.preventDefault();
       const item = items[sel];
@@ -2326,6 +2364,7 @@ function openQuickOpen() {
     sel = 0;
     renderStatus();
     render();
+    results.scrollTop = 0;
     refresh();
     input.focus();
   });
@@ -3124,6 +3163,12 @@ function initGlobalShortcuts() {
     }
 
     if (e.key === 'F1') { e.preventDefault(); openShortcuts(); return; }
+    if (e.key === 'F3') {
+      e.preventDefault(); e.stopPropagation();
+      if (findBar && findBar.visible) findBar.findNext(e.shiftKey ? -1 : 1);
+      else openFind(false);
+      return;
+    }
 
     if (mod) {
       if (key === 's') { e.preventDefault(); if (e.shiftKey) { const t = activeEditorTab(); if (t) saveTab(t, { saveAs: true }); } else saveActive(); return; }
@@ -3136,7 +3181,23 @@ function initGlobalShortcuts() {
       if (key === 'b') { e.preventDefault(); runCommand('toggleSidebar'); return; }
       if (key === 'v' && e.shiftKey) { e.preventDefault(); togglePreview(); return; }
       if (key === 'e' && e.shiftKey) { e.preventDefault(); switchSidebar('explorer'); return; }
-      if (key === 'f' && e.shiftKey) { e.preventDefault(); switchSidebar('search'); dom.searchInput.focus(); return; }
+      if (key === 'f' && e.shiftKey) { e.preventDefault(); e.stopPropagation(); switchSidebar('search'); dom.searchInput.focus(); return; }
+      if (key === 'f' && !e.altKey) { e.preventDefault(); e.stopPropagation(); openFind(false); return; }
+      if (key === 'h' && !e.altKey) { e.preventDefault(); e.stopPropagation(); openFind(true); return; }
+      if (key === 'g' && !e.altKey) {
+        e.preventDefault(); e.stopPropagation();
+        if (findBar && findBar.visible) findBar.findNext(e.shiftKey ? -1 : 1);
+        else openFind(false);
+        return;
+      }
+      if (key === 'r' && e.shiftKey && !e.altKey) {
+        e.preventDefault(); e.stopPropagation();
+        if (findBar) {
+          if (!findBar.visible) openFind(true);
+          findBar.replaceAll();
+        }
+        return;
+      }
       if (key === ',') { e.preventDefault(); openSettings(); return; }
       if (key === 'tab') {
         e.preventDefault();
