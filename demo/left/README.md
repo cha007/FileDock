@@ -1,6 +1,6 @@
 ﻿# Aurora Notes
 
-A tiny note-taking service used as the Loupe demo project.
+A tiny note-taking service used as the FileDock demo project.
 
 ## Getting started
 

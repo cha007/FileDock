@@ -1,5 +1,5 @@
 import { api, config } from './api.js';
-import { LoupeEditor, languageFor, duplicateLines, deleteLines } from './editor.js';
+import { FileDockEditor, languageFor, duplicateLines, deleteLines } from './editor.js';
 import { FindBar } from './findbar.js';
 import { previewKind, renderPreview } from './preview.js';
 import { ImageViewer, isImagePath } from './image.js';
@@ -24,17 +24,14 @@ const insidePath = (child, parent) => {
   return c.startsWith(p.endsWith('\\') || p.endsWith('/') ? p : p + sep);
 };
 
-const SETTINGS_KEY = 'loupe.settings.v1';
-const SESSION_KEY = 'loupe.session.v1';
-const RECENT_KEY = 'loupe.recent.v1';
+const SETTINGS_KEY = 'filedock.settings.v1';
+const SESSION_KEY = 'filedock.session.v1';
+const RECENT_KEY = 'filedock.recent.v1';
 
-// The app shipped as TwinPad and Loupe before. Carry the old keys over so
-// settings, recent files and the restored session survive the renames.
+// The app shipped once as TwinPad. Carry the old keys over so settings, recent
+// files and the restored session survive the rename.
 function migrateLegacyStorage() {
   const legacy = [
-    ['filedock.settings.v1', SETTINGS_KEY],
-    ['filedock.session.v1', SESSION_KEY],
-    ['filedock.recent.v1', RECENT_KEY],
     ['twinpad.settings.v1', SETTINGS_KEY],
     ['twinpad.session.v1', SESSION_KEY],
     ['twinpad.recent.v1', RECENT_KEY],
@@ -402,7 +399,7 @@ async function restoreSession() {
 // ------------------------------------------------------------------ editor tabs
 
 function initEditor() {
-  editor = new LoupeEditor({
+  editor = new FileDockEditor({
     textarea: $('editor'),
     onChange: null,
     onCursor: (cm) => updateCursor(cm),
@@ -1347,9 +1344,9 @@ function updateToolbarState() {
 
 function updateWindowTitle() {
   const tab = activeTab();
-  if (!tab) { document.title = 'Loupe — 编辑器 + 文件对比'; return; }
+  if (!tab) { document.title = 'FileDock — 编辑器 + 文件对比'; return; }
   const mark = tab.kind === 'editor' && isDirty(tab) ? ' •' : '';
-  document.title = `${tab.name}${mark} — Loupe`;
+  document.title = `${tab.name}${mark} — FileDock`;
 }
 
 function updateUi() {
@@ -1420,7 +1417,7 @@ function applyPreview(tab) {
 // ------------------------------------------------------------------ status interactions
 
 function initDesktop() {
-  const bridge = window.loupe;
+  const bridge = window.filedock;
   if (!bridge || !bridge.desktop) return;
 
   document.body.classList.add('desktop');
@@ -1467,7 +1464,7 @@ function initDesktop() {
         });
         if (!ok) return;
       }
-      window.__loupeAllowUnload = true;
+      window.__filedockAllowUnload = true;
       persistSession.flush();
       if (typeof bridge.forceClose === 'function') bridge.forceClose();
       else bridge.close();
@@ -1771,7 +1768,7 @@ const MENUS = [
     label: '帮助',
     items: () => [
       { label: '键盘快捷键', key: 'F1', cmd: 'shortcuts', icon: 'keyboard' },
-      { label: '关于 Loupe', cmd: 'about', icon: 'info' },
+      { label: '关于 FileDock', cmd: 'about', icon: 'info' },
       { separator: true },
       { label: '打开示例对比', cmd: 'openDemo', icon: 'sparkles' },
     ],
@@ -1869,7 +1866,7 @@ const COMMANDS = [
   { id: 'settings', label: '打开设置', key: 'Ctrl+,', icon: 'settings' },
   { id: 'shortcuts', label: '键盘快捷键', key: 'F1', icon: 'keyboard' },
   { id: 'openDemo', label: '打开示例对比', icon: 'sparkles' },
-  { id: 'about', label: '关于 Loupe', icon: 'info' },
+  { id: 'about', label: '关于 FileDock', icon: 'info' },
 ];
 
 const ACTIONS = {
@@ -2863,7 +2860,7 @@ function openAbout() {
         <path d="M22 30h20M22 38h20M22 46h12" stroke="#08131d" stroke-width="3.4" stroke-linecap="round" opacity=".88"/>
       ` })
     ),
-    h('h2', { text: 'Loupe' }),
+    h('h2', { text: 'FileDock' }),
     h('p', { class: 'about-sub', text: '本地编辑器与文件对比工具 · 参考 Notepad++ 与 Beyond Compare' }),
     h('div', { class: 'about-grid' },
       h('div', {}, h('span', {}, '版本'), h('b', {}, info.version || '1.0.0')),
@@ -2880,7 +2877,7 @@ function openAbout() {
     ),
     h('p', { class: 'about-foot', text: '提示：按 Ctrl+Shift+P 打开命令面板，按 F1 查看快捷键。' })
   );
-  openModal({ title: '关于 Loupe', width: '600px', body });
+  openModal({ title: '关于 FileDock', width: '600px', body });
 }
 
 // ------------------------------------------------------------------ toolbar & global events
@@ -2917,7 +2914,7 @@ function initGlobalClicks() {
 // ------------------------------------------------------------------ drag & drop
 
 function droppedPath(file) {
-  const bridge = window.loupe;
+  const bridge = window.filedock;
   try {
     if (bridge && typeof bridge.getPathForFile === 'function') {
       const value = bridge.getPathForFile(file);
@@ -3061,7 +3058,7 @@ function initDragAndDrop() {
   );
   document.body.appendChild(overlay);
 
-  const bridge = window.loupe;
+  const bridge = window.filedock;
   if (bridge && typeof bridge.onFileDrop === 'function') {
     bridge.onFileDrop((paths) => {
       overlay.classList.remove('active');
@@ -3255,7 +3252,7 @@ function initGlobalShortcuts() {
 
   window.addEventListener('beforeunload', (e) => {
     persistSession.flush();
-    if (window.__loupeAllowUnload) return;
+    if (window.__filedockAllowUnload) return;
     if (state.tabs.some((t) => t.kind === 'editor' && isDirty(t))) {
       e.preventDefault();
       e.returnValue = '';
@@ -3269,6 +3266,6 @@ function initGlobalShortcuts() {
 
 // ------------------------------------------------------------------ start
 
-window.__loupeUnsaved = () => state.tabs.some((t) => t.kind === 'editor' && isDirty(t));
+window.__filedockUnsaved = () => state.tabs.some((t) => t.kind === 'editor' && isDirty(t));
 
 init();

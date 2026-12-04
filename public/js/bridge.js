@@ -6,9 +6,9 @@
  * HTTP calls plus a few globals the Rust side evaluates in the webview.
  */
 (function () {
-  const cfg = window.__LOUPE_CONFIG__ || {};
+  const cfg = window.__FILEDOCK_CONFIG__ || {};
   if (!cfg.desktop) return;
-  if (window.loupe && window.loupe.desktop) return;
+  if (window.filedock && window.filedock.desktop) return;
 
   const token = cfg.token || '';
   const headers = { 'x-app-token': token };
@@ -32,28 +32,28 @@
     }
   };
 
-  window.__loupeWindowState = (maximized) => {
+  window.__filedockWindowState = (maximized) => {
     currentMaximized = !!maximized;
     stateKnown = true;
     document.body.classList.toggle('maximized', currentMaximized);
     maximizedCbs.forEach((cb) => safe(cb, currentMaximized));
   };
 
-  window.__loupeCloseRequested = () => {
+  window.__filedockCloseRequested = () => {
     closeCbs.forEach((cb) => safe(cb));
   };
 
-  window.__loupeDragState = (active) => {
+  window.__filedockDragState = (active) => {
     dragCbs.forEach((cb) => safe(cb, !!active));
   };
 
-  window.__loupeDrop = (paths) => {
+  window.__filedockDrop = (paths) => {
     const list = Array.isArray(paths) ? paths.filter((p) => typeof p === 'string' && p) : [];
     dragCbs.forEach((cb) => safe(cb, false));
     dropCbs.forEach((cb) => safe(cb, list));
   };
 
-  window.loupe = {
+  window.filedock = {
     desktop: true,
     platform: cfg.platform || 'win32',
     minimize: () => call('minimize'),
@@ -87,11 +87,11 @@
       return fetch('/api/desktop/state', { headers })
         .then((res) => (res.ok ? res.json() : null))
         .then((value) => {
-          if (value) window.__loupeWindowState(!!value.maximized);
+          if (value) window.__filedockWindowState(!!value.maximized);
         })
         .catch(() => {});
     },
   };
 
-  window.loupe.refreshWindowState();
+  window.filedock.refreshWindowState();
 })();

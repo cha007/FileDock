@@ -1,6 +1,6 @@
-# Loupe
+# FileDock
 
-**Loupe** 是一个本地运行的文件处理工具，参考 **Notepad++** 与 **Beyond Compare**：
+**FileDock** 是一个本地运行的文件处理工具，参考 **Notepad++** 与 **Beyond Compare**：
 
 - 多标签文本 / 代码编辑器，语法高亮、查找替换、编码与换行符处理
 - Markdown 实时预览、JSON 格式化与高亮视图，覆盖常见的文本 / 配置文件格式
@@ -16,7 +16,7 @@
 
 ## 运行方式
 
-Loupe 只有一个运行时：**Tauri 2 桌面应用**。Rust 进程同时提供界面与 `/api` 接口，前端资源在编译期嵌入可执行文件，不依赖 Node.js，也不打包 Chromium，安装包约 4 MB。
+FileDock 只有一个运行时：**Tauri 2 桌面应用**。Rust 进程同时提供界面与 `/api` 接口，前端资源在编译期嵌入可执行文件，不依赖 Node.js，也不打包 Chromium，安装包约 4 MB。
 
 ```bash
 npm install          # 首次，安装 Tauri CLI
@@ -26,8 +26,8 @@ npm run dist         # 打包 Windows 安装包
 
 打包产物（`npm run dist` 会自动复制到 `dist/`）：
 
-- `dist/Loupe_<版本>_x64-setup.exe`：安装版（NSIS，当前用户安装）
-- `dist/Loupe.exe`：可直接复制的单文件免安装版
+- `dist/FileDock_<版本>_x64-setup.exe`：安装版（NSIS，当前用户安装）
+- `dist/FileDock.exe`：可直接复制的单文件免安装版
 
 Windows 下也可以双击 `start.bat` 启动 `dist/` 里已打包的版本。
 
@@ -40,16 +40,16 @@ Windows 下也可以双击 `start.bat` 启动 `dist/` 里已打包的版本。
 - 接管 `Ctrl+F` / `Ctrl+P` / `F5` 等快捷键，不弹出 WebView2 自带的浏览器查找栏
 - 支持从资源管理器把文件或文件夹拖进窗口打开
 - 界面静态资源与示例项目编译进可执行文件；示例项目首次运行释放到
-  `%LOCALAPPDATA%\Loupe\demo`，可直接编辑
-- 本地服务固定使用 `127.0.0.1:5278`（可用 `LOUPE_DESKTOP_PORT` 修改），
+  `%LOCALAPPDATA%\FileDock\demo`，可直接编辑
+- 本地服务固定使用 `127.0.0.1:5278`（可用 `FILEDOCK_DESKTOP_PORT` 修改），
   只对应用自身窗口开放
-- 首次启动会接管旧版 FileDock / TwinPad 的窗口状态、设置与索引缓存
+- 首次启动会接管旧版 TwinPad 的窗口状态与索引缓存
 
 ## 快速查找文件（Everything 式）
 
 按 **Ctrl + P**，或点击工具栏的「查找文件」。
 
-1. 首次搜索某个范围时，Loupe 会在后台扫描并建立文件名索引；结果会随着扫描进度持续出现，
+1. 首次搜索某个范围时，FileDock 会在后台扫描并建立文件名索引；结果会随着扫描进度持续出现，
    列表会保持当前滚动位置，不会在新增结果时被拉回顶部。
 2. 顶部下拉框可以切换搜索范围：
    - 当前文件夹
@@ -69,14 +69,14 @@ Windows 下也可以双击 `start.bat` 启动 `dist/` 里已打包的版本。
 
 索引缓存保存在本机：
 
-- Windows：`%LOCALAPPDATA%\Loupe\index\`
-- 其他系统：`~/.cache/loupe-index/`
+- Windows：`%LOCALAPPDATA%\FileDock\index\`
+- 其他系统：`~/.cache/filedock-index/`
 
 索引默认最多收录 **500,000** 项，可通过环境变量调整：
 
 ```powershell
-$env:LOUPE_INDEX_MAX = "1000000"
-.\dist\Loupe.exe
+$env:FILEDOCK_INDEX_MAX = "1000000"
+.\dist\FileDock.exe
 ```
 
 默认跳过 `.git`、`node_modules`、`__pycache__`、`$RECYCLE.BIN`、`System Volume Information`、`WinSxS` 等目录。文件内容修改会增量更新索引；外部程序造成的变更会在下次刷新或索引过期后重新扫描。
@@ -147,11 +147,11 @@ $env:LOUPE_INDEX_MAX = "1000000"
 - 每次启动生成随机访问令牌，页面通过 `x-app-token` 调用本地 API。
 - 桌面版窗口只加载本机地址；文件操作只在本机进行，不上传任何内容。
 - 删除为永久删除（不进入回收站），界面会有确认。
-- 可通过 `LOUPE_ROOT` 限制可访问的根目录：
+- 可通过 `FILEDOCK_ROOT` 限制可访问的根目录：
 
 ```powershell
-$env:LOUPE_ROOT = "D:\Projects"
-.\dist\Loupe.exe
+$env:FILEDOCK_ROOT = "D:\Projects"
+.\dist\FileDock.exe
 ```
 
 ## 项目结构

@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Loupe main window",
+  "description": "FileDock main window",
   "windows": ["main"],
   "permissions": [
     "core:default"

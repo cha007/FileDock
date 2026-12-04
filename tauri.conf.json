@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Loupe",
+  "productName": "FileDock",
   "version": "1.2.0",
-  "identifier": "com.loupe.desktop",
+  "identifier": "com.filedock.desktop",
   "build": {
     "frontendDist": "web"
   },
@@ -22,7 +22,7 @@
       "icons/icon.ico"
     ],
     "shortDescription": "本地文件编辑器与对比工具",
-    "longDescription": "Loupe：多标签编辑器、文件与文件夹对比、Everything 式快速查找，全部在本机运行。",
+    "longDescription": "FileDock：多标签编辑器、文件与文件夹对比、Everything 式快速查找，全部在本机运行。",
     "windows": {
       "webviewInstallMode": {
         "type": "embedBootstrapper",

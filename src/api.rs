@@ -99,8 +99,7 @@ pub fn router(state: Arc<AppState>) -> Router {
 
 /// Start the local HTTP server on its own thread and return the bound port.
 pub fn start_server(state: Arc<AppState>) -> Result<u16, String> {
-    let preferred = std::env::var("LOUPE_DESKTOP_PORT")
-        .or_else(|_| std::env::var("FILEDOCK_DESKTOP_PORT"))
+    let preferred = std::env::var("FILEDOCK_DESKTOP_PORT")
         .or_else(|_| std::env::var("TWINPAD_DESKTOP_PORT"))
         .ok()
         .and_then(|value| value.trim().parse::<u16>().ok())
@@ -109,7 +108,7 @@ pub fn start_server(state: Arc<AppState>) -> Result<u16, String> {
 
     let (sender, receiver) = std::sync::mpsc::channel::<Result<u16, String>>();
     std::thread::Builder::new()
-        .name("loupe-http".to_string())
+        .name("filedock-http".to_string())
         .spawn(move || {
             let runtime = match tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
@@ -245,7 +244,7 @@ async fn api_info(State(state): State<Arc<AppState>>) -> ApiResult<Json<Value>> 
     let roots = fsutil::list_roots(state.allowed_root.as_deref());
     let mut value = serde_json::to_value(&roots)?;
     if let Value::Object(map) = &mut value {
-        map.insert("app".to_string(), json!("Loupe"));
+        map.insert("app".to_string(), json!("FileDock"));
         map.insert("version".to_string(), json!(state.version));
         map.insert("node".to_string(), json!("Tauri 2 · WebView2"));
         map.insert(
@@ -908,7 +907,7 @@ async fn static_assets(State(state): State<Arc<AppState>>, req: Request) -> Resp
         });
         html.replace(
             "<!--APP_CONFIG-->",
-            &format!("<script>window.__LOUPE_CONFIG__={};</script>", config),
+            &format!("<script>window.__FILEDOCK_CONFIG__={};</script>", config),
         )
         .into_bytes()
     } else {
