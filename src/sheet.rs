@@ -649,6 +649,13 @@ enum CfKind {
     /// (cfvo type, cfvo value, color) in document order.
     Scale(Vec<(String, Option<f64>, String)>),
     Bar(String),
+    /// Icon set: glyph family, icon count, thresholds, reversed order.
+    Icons {
+        family: &'static str,
+        count: u8,
+        stops: Vec<(String, Option<f64>)>,
+        reverse: bool,
+    },
 }
 
 struct Cell {
@@ -662,6 +669,7 @@ struct Cell {
     bg: Option<String>,
     fg: Option<String>,
     bar: Option<(f64, String)>,
+    icon: Option<(&'static str, u8, u8)>,
 }
 
 impl Grid {
@@ -699,6 +707,9 @@ impl Grid {
                             if fg != "#000000" {
                                 map.insert("fg".to_string(), json!(fg));
                             }
+                        }
+                        if let Some((family, level, count)) = &cell.icon {
+                            map.insert("ic".to_string(), json!([family, level, count]));
                         }
                         if cell.numeric {
                             map.insert("n".to_string(), json!(true));
@@ -982,6 +993,7 @@ fn parse_sheet(xml: &[u8], shared: &[String], styles: &[Xf], date1904: bool) -> 
                                 bg: xf.bg.clone(),
                                 fg: xf.fg.clone(),
                                 bar: None,
+                                icon: None,
                             },
                         );
                         col_index += 1;
@@ -1058,6 +1070,8 @@ fn parse_views_and_rules(xml: &[u8], grid: &mut Grid) {
     let mut kind = String::new();
     let mut stops: Vec<(String, Option<f64>)> = Vec::new();
     let mut colors: Vec<String> = Vec::new();
+    let mut icon_style = String::new();
+    let mut icon_reverse = false;
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(e)) | Ok(Event::Empty(e)) => {
@@ -1080,6 +1094,12 @@ fn parse_views_and_rules(xml: &[u8], grid: &mut Grid) {
                         kind = attr(&e, "type").unwrap_or_default();
                         stops.clear();
                         colors.clear();
+                        icon_style.clear();
+                        icon_reverse = false;
+                    }
+                    "iconset" if range.is_some() => {
+                        icon_style = attr(&e, "iconSet").unwrap_or_else(|| "3TrafficLights1".to_string());
+                        icon_reverse = matches!(attr(&e, "reverse").as_deref(), Some("1") | Some("true"));
                     }
                     "cfvo" if range.is_some() => {
                         stops.push((
@@ -1118,6 +1138,17 @@ fn parse_views_and_rules(xml: &[u8], grid: &mut Grid) {
                                     kind: CfKind::Bar(colors[0].clone()),
                                 });
                             }
+                            "iconSet" if !stops.is_empty() => {
+                                grid.rules.push(CfRule {
+                                    range,
+                                    kind: CfKind::Icons {
+                                        family: icon_family(&icon_style),
+                                        count: stops.len().clamp(2, 5) as u8,
+                                        stops: stops.clone(),
+                                        reverse: icon_reverse,
+                                    },
+                                });
+                            }
                             _ => {}
                         }
                     }
@@ -1152,6 +1183,25 @@ fn set_freeze(grid: &mut Grid, e: &BytesStart) {
         .unwrap_or(0.0)
         .ceil() as u32;
     grid.freeze = (rows, cols);
+}
+
+fn icon_family(style: &str) -> &'static str {
+    let lower = style.to_ascii_lowercase();
+    if lower.contains("arrow") {
+        "arrow"
+    } else if lower.contains("flag") {
+        "flag"
+    } else if lower.contains("sign") {
+        "sign"
+    } else if lower.contains("symbol") {
+        "symbol"
+    } else if lower.contains("rating") || lower.contains("redtoblack") {
+        "rating"
+    } else if lower.contains("quarter") {
+        "quarter"
+    } else {
+        "traffic"
+    }
 }
 
 fn rgb_color(rgb: &str) -> String {
@@ -1212,6 +1262,41 @@ fn apply_rules(grid: &mut Grid) {
                     let Some(cell) = grid.cells.get_mut(&(row, col)) else { continue };
                     let Ok(value) = cell.text.replace(',', "").trim().parse::<f64>() else { continue };
                     cell.bg = Some(scale_color(&points, value));
+                }
+            }
+            CfKind::Icons {
+                family,
+                count,
+                stops,
+                reverse,
+            } => {
+                let points: Vec<f64> = stops
+                    .iter()
+                    .map(|(kind, value)| match kind.as_str() {
+                        "min" => low,
+                        "max" => high,
+                        "num" => value.unwrap_or(low),
+                        _ => quantile(&values, value.unwrap_or(0.0)),
+                    })
+                    .collect();
+                for &(row, col) in grid.cells.keys().copied().collect::<Vec<_>>().iter() {
+                    if row < r1 || row > r2 || col < c1 || col > c2 {
+                        continue;
+                    }
+                    let Some(cell) = grid.cells.get_mut(&(row, col)) else { continue };
+                    let Ok(value) = cell.text.replace(',', "").trim().parse::<f64>() else { continue };
+                    let mut level = 0usize;
+                    for (index, at) in points.iter().enumerate() {
+                        if value >= *at {
+                            level = index;
+                        }
+                    }
+                    let last = (*count as usize).saturating_sub(1);
+                    let mut level = level.min(last);
+                    if *reverse {
+                        level = last - level;
+                    }
+                    cell.icon = Some((*family, level as u8, *count));
                 }
             }
         }

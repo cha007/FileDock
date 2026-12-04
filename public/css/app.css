@@ -899,6 +899,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
   z-index: 4;
 }
 .sheet-grid td.is-number { text-align: right; font-variant-numeric: tabular-nums; }
+.sheet-grid td.has-sheet-icon { white-space: nowrap; }
+.sheet-grid .sheet-icon { margin-right: 4px; vertical-align: -1px; }
 .sheet-grid td.is-center { text-align: center; }
 .sheet-grid td.is-right { text-align: right; }
 .sheet-grid td.is-bold { font-weight: 600; }

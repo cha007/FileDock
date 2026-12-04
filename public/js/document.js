@@ -889,8 +889,82 @@ export class DocumentViewer {
     return (0.299 * r + 0.587 * g + 0.114 * b) < 150;
   }
 
-  makeSheetCell(data, rowIndex, colIndex) {
-    const td = document.createElement('td');
+  sheetIcon(family, level, count) {
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 14 14');
+    svg.setAttribute('width', '12');
+    svg.setAttribute('height', '12');
+    svg.setAttribute('class', 'sheet-icon');
+    const add = (name, attrs, content) => {
+      const node = document.createElementNS(NS, name);
+      for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, String(value));
+      if (content !== undefined) node.textContent = content;
+      svg.append(node);
+      return node;
+    };
+    const ramps = {
+      2: ['#F8696B', '#63BE7B'],
+      3: ['#F8696B', '#FFC000', '#63BE7B'],
+      4: ['#F8696B', '#FFA26B', '#B1D580', '#63BE7B'],
+      5: ['#F8696B', '#F79646', '#FFC000', '#B1D580', '#63BE7B'],
+    };
+    const total = Math.max(2, Math.min(5, count));
+    const ramp = ramps[total] || ramps[3];
+    const color = ramp[Math.max(0, Math.min(total - 1, level))];
+    switch (family) {
+      case 'rating': {
+        const width = 2;
+        const gap = total > 1 ? (12 - width * total) / (total - 1) : 0;
+        for (let index = 0; index < total; index++) {
+          const height = 3 + (index / Math.max(1, total - 1)) * 7;
+          add('rect', {
+            x: 1 + index * (width + gap),
+            y: 12.5 - height,
+            width,
+            height,
+            rx: 0.6,
+            fill: index <= level ? color : '#dde3ea',
+          });
+        }
+        break;
+      }
+      case 'quarter': {
+        add('circle', { cx: 7, cy: 7, r: 6, fill: '#e6ebf1' });
+        const sweep = ((level + 1) / total) * 360;
+        const rad = (sweep * Math.PI) / 180;
+        add('path', {
+          d: `M7 7 L7 1 A6 6 0 ${sweep > 180 ? 1 : 0} 1 ${(7 + 6 * Math.sin(rad)).toFixed(2)} ${(7 - 6 * Math.cos(rad)).toFixed(2)} Z`,
+          fill: color,
+        });
+        break;
+      }
+      case 'flag':
+        add('rect', { x: 3.2, y: 1, width: 1.3, height: 12, fill: '#8a94a3' });
+        add('path', { d: 'M4.8 1.6 L12.2 4.2 L4.8 6.8 Z', fill: color });
+        break;
+      case 'arrow':
+        add('path', {
+          d: 'M7 1.2 L12.4 12.2 L7 9.6 L1.6 12.2 Z',
+          fill: color,
+          transform: `rotate(${135 - (level / (total - 1)) * 90} 7 7)`,
+        });
+        break;
+      case 'symbol': {
+        const glyph = level === 0 ? '✕' : level === total - 1 ? '✓' : '!';
+        add('text', { x: 7, y: 11.4, 'text-anchor': 'middle', 'font-size': 11, 'font-weight': 700, fill: color }, glyph);
+        break;
+      }
+      case 'sign':
+        add('path', { d: 'M7 1 L13 7 L7 13 L1 7 Z', fill: color });
+        break;
+      default:
+        add('circle', { cx: 7, cy: 7, r: 5.6, fill: color });
+    }
+    return svg;
+  }
+
+  makeSheetCell(data, rowIndex, colIndex) {    const td = document.createElement('td');
     const freezeRows = this.sheetFreezeRows || 0;
     const freezeCols = this.sheetFreezeCols || 0;
     if (rowIndex < freezeRows) {
@@ -907,6 +981,14 @@ export class DocumentViewer {
     }
     const text = String(data.v ?? '');
     td.textContent = text;
+    if (Array.isArray(data.ic)) {
+      const icon = this.sheetIcon(String(data.ic[0]), Number(data.ic[1]) || 0, Number(data.ic[2]) || 3);
+      if (icon) {
+        td.textContent = '';
+        td.append(icon, document.createTextNode(text));
+        td.classList.add('has-sheet-icon');
+      }
+    }
     if (data.bar && typeof data.bar === 'object') {
       const part = Math.max(0, Math.min(100, Number(data.bar.p) * 100 || 0));
       const color = typeof data.bar.c === 'string' ? data.bar.c : '#638EC6';
