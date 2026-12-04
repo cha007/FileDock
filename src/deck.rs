@@ -75,12 +75,18 @@ fn read_pptx(data: &[u8]) -> ApiResult<Value> {
             .unwrap_or_default();
         let mut parser = SlideParser::new(&zip, &slide_rels, "ppt/slides", &mut image_budget);
         parser.run(&String::from_utf8_lossy(&bytes));
+        let notes = notes_text(&zip, &slide_rels);
         out.push(json!({
             "n": index + 1,
             "title": parser.title,
             "blocks": parser.blocks,
+            "notes": notes,
         }));
-        warnings.extend(parser.warnings);
+        for warning in parser.warnings {
+            if !warnings.contains(&warning) {
+                warnings.push(warning);
+            }
+        }
     }
     if out.is_empty() {
         return Err(ApiError::new(415, "无法读取幻灯片内容"));
@@ -91,6 +97,55 @@ fn read_pptx(data: &[u8]) -> ApiResult<Value> {
         "slides": out,
         "warnings": warnings,
     }))
+}
+
+fn notes_text(zip: &Zip, slide_rels: &HashMap<String, String>) -> String {
+    let Some(target) = slide_rels
+        .values()
+        .find(|target| target.contains("notesSlide"))
+    else {
+        return String::new();
+    };
+    let entry = if target.starts_with('/') {
+        target.trim_start_matches('/').to_string()
+    } else {
+        match resolve_entry("ppt/slides", target) {
+            Some(path) => path,
+            None => return String::new(),
+        }
+    };
+    let Some(bytes) = zip.entry(&entry) else { return String::new() };
+    let text = String::from_utf8_lossy(&bytes);
+    let mut reader = Reader::from_str(&text);
+    let mut buf = Vec::new();
+    let mut out = String::new();
+    let mut in_text = false;
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) | Ok(Event::Empty(e)) => {
+                if e.local_name().as_ref() == "t" {
+                    in_text = true;
+                }
+            }
+            Ok(Event::Text(e)) => {
+                if in_text {
+                    out.push_str(&e.xml_content(XmlVersion::Implicit1_0));
+                }
+            }
+            Ok(Event::End(e)) => {
+                let name = e.local_name().as_ref().to_string();
+                if name == "t" {
+                    in_text = false;
+                } else if name == "p" && !out.is_empty() && !out.ends_with('\n') {
+                    out.push('\n');
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    out.trim().to_string()
 }
 
 /// `<p:sldIdLst><p:sldId id="256" r:id="rId2"/></p:sldIdLst>`
@@ -535,7 +590,13 @@ impl<'z, 'a, 'b> SlideParser<'z, 'a, 'b> {
             }
         };
         let Some(bytes) = self.zip.entry(&entry) else { return };
-        if bytes.len() > MAX_IMAGE || *self.image_budget + bytes.len() > MAX_IMAGES_TOTAL {
+        if bytes.len() > MAX_IMAGE {
+            self.warnings
+                .push(format!("图片超过 {} MB，已跳过", MAX_IMAGE / 1024 / 1024));
+            return;
+        }
+        if *self.image_budget + bytes.len() > MAX_IMAGES_TOTAL {
+            self.warnings.push("图片总量过大，后面的图片已省略".to_string());
             return;
         }
         let Some(mime) = image_mime(&entry) else { return };

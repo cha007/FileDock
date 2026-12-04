@@ -27,6 +27,7 @@ rust-embed = "8"
 dirs = "6"
 getrandom = "0.2"
 percent-encoding = "2"
+calamine = "0.39.0"
 
 [target.'cfg(windows)'.dependencies]
 # Used to turn off WebView2's own Ctrl+F / Ctrl+P / F5 accelerators so the

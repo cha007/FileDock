@@ -19,6 +19,7 @@ const MAX_CHAPTERS: usize = 300;
 const MAX_BLOCKS: usize = 20_000;
 const MAX_TEXT: usize = 4 * 1024 * 1024;
 const MAX_IMAGES_TOTAL: usize = 16 * 1024 * 1024;
+const MAX_CSS: usize = 128 * 1024;
 
 pub fn open(path: &Path) -> ApiResult<Value> {
     let meta = std::fs::metadata(path)?;
@@ -104,14 +105,115 @@ fn read_epub(data: &[u8]) -> ApiResult<Value> {
     if package.spine.len() > MAX_CHAPTERS {
         warnings.push(format!("章节较多，仅显示前 {} 章", MAX_CHAPTERS));
     }
+    let css = collect_css(&zip, &package, base);
 
     Ok(json!({
         "format": "epub",
         "title": package.title,
         "author": package.author,
+        "css": css,
         "chapters": chapters,
         "warnings": warnings,
     }))
+}
+
+/// Concatenate the book's stylesheets and rewrite every selector so the rules
+/// only apply inside the reader container (`.epub-doc`). At-rules and remote
+/// references are dropped: they either depend on the page shell or would hit
+/// the network from a local file.
+fn collect_css(zip: &Zip, package: &Package, base: &str) -> String {
+    let mut items: Vec<&ManifestItem> = package
+        .manifest
+        .values()
+        .filter(|item| item.media_type.contains("css"))
+        .collect();
+    items.sort_by(|a, b| a.href.cmp(&b.href));
+    let mut css = String::new();
+    for item in items {
+        let Some(entry) = resolve_entry(base, &item.href) else { continue };
+        let Some(bytes) = zip.entry(&entry) else { continue };
+        if bytes.len() > 256 * 1024 {
+            continue;
+        }
+        css.push_str(&String::from_utf8_lossy(&bytes));
+        css.push('\n');
+        if css.len() > MAX_CSS {
+            break;
+        }
+    }
+    scope_css(&css)
+}
+
+fn scope_css(css: &str) -> String {
+    let mut out = String::new();
+    let mut rest = strip_comments(css);
+    while let Some(open) = rest.find('{') {
+        let selector = rest[..open].trim().to_string();
+        let Some(close) = rest[open + 1..].find('}') else { break };
+        let body = rest[open + 1..open + 1 + close].trim().to_string();
+        rest = rest[open + 1 + close + 1..].to_string();
+        if selector.starts_with('@') || selector.is_empty() || body.is_empty() {
+            continue;
+        }
+        if body.contains("url(") || body.contains("@import") {
+            continue;
+        }
+        let scoped: Vec<String> = selector
+            .split(',')
+            .filter_map(|part| scope_selector(part.trim()))
+            .collect();        if scoped.is_empty() {
+            continue;
+        }
+        out.push_str(&scoped.join(", "));
+        out.push('{');
+        out.push_str(&body);
+        out.push_str("}\n");
+        if out.len() > MAX_CSS {
+            break;
+        }
+    }
+    out
+}
+
+fn scope_selector(selector: &str) -> Option<String> {
+    let lower = selector.to_ascii_lowercase();
+    if lower.is_empty()
+        || lower.contains(':')
+        || lower.contains('>')
+        || lower.contains('+')
+        || lower.contains('~')
+        || lower.starts_with('@')
+    {
+        return None;
+    }
+    for root in ["html body", "body", "html", ":root"] {
+        if lower == root {
+            return Some(".epub-doc".to_string());
+        }
+        if let Some(tail) = lower.strip_prefix(root) {
+            if tail.starts_with(' ') || tail.starts_with('.') || tail.starts_with('#') {
+                return Some(format!(".epub-doc{}", tail));
+            }
+        }
+    }
+    if lower.starts_with('*') {
+        return Some(format!(".epub-doc {}", selector));
+    }
+    Some(format!(".epub-doc {}", selector))
+}
+
+fn strip_comments(css: &str) -> String {
+    let mut out = String::with_capacity(css.len());
+    let mut rest = css;
+    while let Some(start) = rest.find("/*") {
+        out.push_str(&rest[..start]);
+        match rest[start + 2..].find("*/") {
+            Some(end) => rest = &rest[start + 2 + end + 2..],
+            None => return out,
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 fn parse_container(xml: &[u8]) -> Option<String> {
@@ -153,6 +255,7 @@ fn parse_opf(xml: &[u8]) -> Package {
     };
     let mut field = String::new();
     let mut in_text = false;
+    let mut meta = String::new();
     let mut buf = Vec::new();
     loop {
         match reader.read_event_into(&mut buf) {
@@ -162,6 +265,7 @@ fn parse_opf(xml: &[u8]) -> Package {
                     "title" | "creator" => {
                         field = name;
                         in_text = true;
+                        meta.clear();
                     }
                     "item" => {
                         let id = attr(&e, "id").unwrap_or_default();
@@ -204,7 +308,18 @@ fn parse_opf(xml: &[u8]) -> Package {
             }
             Ok(Event::Text(e)) => {
                 if in_text {
-                    let value = e.xml_content(XmlVersion::Implicit1_0).trim().to_string();
+                    meta.push_str(&e.xml_content(XmlVersion::Implicit1_0));
+                }
+            }
+            Ok(Event::GeneralRef(e)) => {
+                if in_text {
+                    crate::pack::push_ref(&mut meta, &e);
+                }
+            }
+            Ok(Event::End(e)) => {
+                if matches!(e.local_name().as_ref(), "title" | "creator") {
+                    in_text = false;
+                    let value = meta.trim().to_string();
                     if !value.is_empty() {
                         match field.as_str() {
                             "title" if package.title.is_empty() => package.title = value,
@@ -212,11 +327,7 @@ fn parse_opf(xml: &[u8]) -> Package {
                             _ => {}
                         }
                     }
-                }
-            }
-            Ok(Event::End(e)) => {
-                if matches!(e.local_name().as_ref(), "title" | "creator") {
-                    in_text = false;
+                    meta.clear();
                 }
             }
             Ok(Event::Eof) | Err(_) => break,
@@ -265,6 +376,10 @@ struct ChapterParser<'z, 'a> {
     tbl_cell: String,
 
     in_pre: bool,
+    ruby_start: Option<usize>,
+    in_rt: bool,
+    rt_text: String,
+    block_class: String,
 }
 
 struct Block {
@@ -303,6 +418,10 @@ impl<'z, 'a> ChapterParser<'z, 'a> {
             tbl_row: Vec::new(),
             tbl_cell: String::new(),
             in_pre: false,
+            ruby_start: None,
+            in_rt: false,
+            rt_text: String::new(),
+            block_class: String::new(),
         }
     }
 
@@ -371,10 +490,12 @@ impl<'z, 'a> ChapterParser<'z, 'a> {
     }
 
     fn start(&mut self, name: &str, e: &BytesStart) {
+        let class = attr(e, "class").unwrap_or_default();
         match name {
             "head" | "style" | "script" | "svg" | "nav" => self.skip += 1,
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
                 self.flush();
+                self.block_class = class.clone();
                 self.heading = name[1..].parse::<u8>().unwrap_or(1);
                 self.block = Some(Block {
                     kind: match self.heading {
@@ -390,14 +511,17 @@ impl<'z, 'a> ChapterParser<'z, 'a> {
             }
             "p" | "div" | "section" | "article" | "blockquote" | "figcaption" | "dd" | "dt" => {
                 self.flush();
+                self.block_class = class.clone();
                 self.block = Some(Block { kind: "p", level: 0 });
             }
             "li" => {
                 self.flush();
+                self.block_class = class.clone();
                 self.block = Some(Block { kind: "li", level: 0 });
             }
             "pre" => {
                 self.flush();
+                self.block_class = class.clone();
                 self.in_pre = true;
                 self.block = Some(Block { kind: "p", level: 0 });
                 self.code += 1;
@@ -429,6 +553,16 @@ impl<'z, 'a> ChapterParser<'z, 'a> {
                 self.link = attr(e, "href").filter(|href| !href.starts_with('#'));
             }
             "img" => self.push_image(e),
+            "ruby" => {
+                self.break_run();
+                self.ruby_start = Some(self.runs.len());
+            }
+            "rt" => {
+                self.break_run();
+                self.in_rt = true;
+                self.rt_text.clear();
+            }
+            "rp" => self.skip += 1,
             "table" => {
                 self.flush();
                 self.tbl_depth += 1;
@@ -521,6 +655,24 @@ impl<'z, 'a> ChapterParser<'z, 'a> {
                 }
                 self.tbl_depth = self.tbl_depth.saturating_sub(1);
             }
+            "rt" => {
+                self.in_rt = false;
+                let note = self.rt_text.trim().to_string();
+                self.rt_text.clear();
+                if !note.is_empty() {
+                    let from = self.ruby_start.unwrap_or(0).min(self.runs.len());
+                    if let Some(run) = self.runs.get_mut(from) {
+                        if let Some(map) = run.as_object_mut() {
+                            map.insert("rt".to_string(), json!(note));
+                        }
+                    }
+                }
+            }
+            "rp" => self.skip = self.skip.saturating_sub(1),
+            "ruby" => {
+                self.flush_run();
+                self.ruby_start = None;
+            }
             _ => {}
         }
     }
@@ -535,6 +687,10 @@ impl<'z, 'a> ChapterParser<'z, 'a> {
         }
         self.text_total += value.len();
         self.text_len += value.len();
+        if self.in_rt {
+            self.rt_text.push_str(&value);
+            return;
+        }
         if self.in_tc {
             self.tbl_cell.push_str(&value);
             return;
@@ -591,6 +747,13 @@ impl<'z, 'a> ChapterParser<'z, 'a> {
         let kind = block.kind;
         let level = block.level;
         let mut value = json!({ "t": kind, "runs": std::mem::take(&mut self.runs) });
+        if !self.block_class.trim().is_empty() {
+            value
+                .as_object_mut()
+                .expect("block is an object")
+                .insert("cls".to_string(), json!(self.block_class.trim()));
+        }
+        self.block_class.clear();
         if kind == "li" {
             value
                 .as_object_mut()

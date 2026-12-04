@@ -13,7 +13,7 @@ use std::io::Read;
 pub const MAX_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_TEXT: usize = 4 * 1024 * 1024;
 pub const MAX_ZIP_ENTRY: usize = 32 * 1024 * 1024;
-pub const MAX_IMAGE: usize = 4 * 1024 * 1024;
+pub const MAX_IMAGE: usize = 8 * 1024 * 1024;
 
 /// Refuse oversized files early; the parsers stream from memory anyway.
 pub fn check_file(data_len: u64) -> Result<(), ApiError> {

@@ -10,9 +10,11 @@ use crate::error::{ApiError, ApiResult};
 use crate::pack::{self, attr, attr_q, resolve_entry, Zip};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
+use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::OnceLock;
 
 const MAX_SHEETS: usize = 12;
 const MAX_ROWS: usize = 5000;
@@ -40,6 +42,7 @@ pub fn open(path: &Path) -> ApiResult<Value> {
             }
             read_xlsx(&data)?
         }
+        "xls" => read_xls(&data)?,
         _ => return Err(ApiError::new(415, "不支持的表格格式")),
     };
     if let Value::Object(map) = &mut doc {
@@ -47,6 +50,90 @@ pub fn open(path: &Path) -> ApiResult<Value> {
         map.insert("mtime".to_string(), json!(crate::fsutil::mtime_ms(&meta)));
     }
     Ok(doc)
+}
+
+// ---------------------------------------------------------------- xls (BIFF)
+
+/// Legacy `.xls` is a binary format; calamine reads it so the reader still gets
+/// a grid instead of raw text. Styles and formulas are not exposed by calamine
+/// for BIFF8, so those cells come through as plain values.
+fn read_xls(data: &[u8]) -> ApiResult<Value> {
+    use calamine::{open_workbook_auto_from_rs, Data, Reader};
+    let cursor = std::io::Cursor::new(data.to_vec());
+    let mut book = open_workbook_auto_from_rs(cursor)
+        .map_err(|_| ApiError::new(415, "无法读取旧版 Excel 工作簿（.xls）"))?;
+    let names = book.sheet_names().to_owned();
+    if names.is_empty() {
+        return Err(ApiError::new(415, "工作簿里没有工作表"));
+    }
+    let mut sheets = Vec::new();
+    let mut truncated = false;
+    for name in names.iter().take(50) {
+        let Ok(range) = book.worksheet_range(name) else { continue };
+        if range.height() > MAX_ROWS || range.width() > MAX_COLS {
+            truncated = true;
+        }
+        let height = range.height().min(MAX_ROWS);
+        let width = range.width().min(MAX_COLS);
+        let mut rows = Vec::new();
+        let mut used = 0usize;
+        for row in 0..height {
+            let mut line = Vec::new();
+            for col in 0..width {
+                if used >= MAX_CELLS {
+                    truncated = true;
+                    break;
+                }
+                let cell = range.get((row, col));
+                let value = match cell {
+                    None | Some(Data::Empty) => Value::Null,
+                    Some(Data::String(text)) => {
+                        used += 1;
+                        json!({ "v": truncate_cell(text) })
+                    }
+                    Some(Data::Float(number)) => {
+                        used += 1;
+                        json!({ "v": number.to_string(), "n": true })
+                    }
+                    Some(Data::Int(number)) => {
+                        used += 1;
+                        json!({ "v": number.to_string(), "n": true })
+                    }
+                    Some(Data::Bool(flag)) => {
+                        used += 1;
+                        json!({ "v": if *flag { "TRUE" } else { "FALSE" } })
+                    }
+                    Some(other) => {
+                        used += 1;
+                        json!({ "v": truncate_cell(&other.to_string()) })
+                    }
+                };
+                line.push(value);
+            }
+            rows.push(Value::Array(line));
+        }
+        sheets.push(json!({
+            "name": name,
+            "cols": [],
+            "rows": rows,
+            "merges": [],
+            "freeze": [0, 0],
+            "truncated": truncated,
+        }));
+    }
+    Ok(json!({
+        "format": "xls",
+        "sheets": sheets,
+        "warnings": if truncated {
+            vec![format!("表格较大，仅显示前 {} 行 / {} 列", MAX_ROWS, MAX_COLS)]
+        } else {
+            Vec::new()
+        },
+    }))
+}
+
+fn truncate_cell(text: &str) -> String {
+    text.chars().take(MAX_CELL_CHARS).collect()
 }
 
 // ---------------------------------------------------------------- xlsx
@@ -64,9 +151,13 @@ fn read_xlsx(data: &[u8]) -> ApiResult<Value> {
         .entry("xl/sharedStrings.xml")
         .map(|bytes| parse_shared_strings(&bytes))
         .unwrap_or_default();
+    let theme = zip
+        .entry("xl/theme/theme1.xml")
+        .map(|bytes| parse_theme(&bytes))
+        .unwrap_or_default();
     let styles = zip
         .entry("xl/styles.xml")
-        .map(|bytes| parse_styles(&bytes))
+        .map(|bytes| parse_styles(&bytes, &theme))
         .unwrap_or_default();
 
     let (sheets, date1904) = parse_workbook(&workbook);
@@ -189,11 +280,13 @@ fn parse_shared_strings(xml: &[u8]) -> Vec<String> {
     out
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct Xf {
     bold: bool,
     align: Option<&'static str>,
     kind: NumberKind,
+    bg: Option<String>,
+    fg: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -211,14 +304,125 @@ impl Default for NumberKind {
     }
 }
 
-fn parse_styles(xml: &[u8]) -> Vec<Xf> {
+fn parse_theme(xml: &[u8]) -> Vec<String> {
+    // Styles.xml theme indices follow the "background1, text1, background2,
+    // text2, accent1..6" order, which is not the order inside clrScheme.
+    const SLOTS: [(&str, usize); 12] = [
+        ("dk1", 1),
+        ("lt1", 0),
+        ("dk2", 3),
+        ("lt2", 2),
+        ("accent1", 4),
+        ("accent2", 5),
+        ("accent3", 6),
+        ("accent4", 7),
+        ("accent5", 8),
+        ("accent6", 9),
+        ("hlink", 10),
+        ("folHlink", 11),
+    ];
     let text = String::from_utf8_lossy(xml);
     let mut reader = Reader::from_str(&text);
-    let mut fonts: Vec<bool> = Vec::new();
+    let mut colors = vec![String::new(); 12];
+    let mut slot: Option<usize> = None;
+    let mut buf = Vec::new();
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) | Ok(Event::Empty(e)) => {
+                let name = e.local_name().as_ref().to_ascii_lowercase();
+                if let Some((_, index)) = SLOTS.iter().find(|(slot, _)| *slot == name) {
+                    slot = Some(*index);
+                } else if let Some(index) = slot {
+                    if name == "srgbclr" {
+                        if let Some(value) = attr(&e, "val") {
+                            colors[index] = format!("#{}", value.trim_start_matches('#'));
+                        }
+                    } else if name == "sysclr" {
+                        if let Some(value) = attr(&e, "lastClr") {
+                            colors[index] = format!("#{}", value.trim_start_matches('#'));
+                        }
+                    }
+                }
+            }
+            Ok(Event::End(e)) => {
+                let name = e.local_name().as_ref().to_ascii_lowercase();
+                if SLOTS.iter().any(|(slot, _)| *slot == name) {
+                    slot = None;
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    colors
+}
+
+#[derive(Clone, Default)]
+struct ColorRef {
+    rgb: String,
+    theme: Option<usize>,
+    tint: f64,
+}
+
+impl ColorRef {
+    fn of(e: &BytesStart) -> Self {
+        Self {
+            rgb: attr(e, "rgb").unwrap_or_default(),
+            theme: attr(e, "theme").and_then(|value| value.parse::<usize>().ok()),
+            tint: attr(e, "tint")
+                .and_then(|value| value.parse::<f64>().ok())
+                .unwrap_or(0.0),
+        }
+    }
+
+    fn resolve(&self, theme: &[String]) -> Option<String> {
+        let base = if !self.rgb.trim().is_empty() {
+            self.rgb.trim().to_string()
+        } else {
+            theme.get(self.theme?)?.clone()
+        };
+        let hex = base.trim_start_matches('#');
+        // ARGB (8 digits) is common in styles.xml; drop the alpha byte.
+        let hex = if hex.len() == 8 { &hex[2..] } else { hex };
+        if hex.len() != 6 {
+            return None;
+        }
+        let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+        let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+        let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+        Some(tinted(r, g, b, self.tint))
+    }
+}
+
+/// Apply Excel's tint: positive lightens toward white, negative darkens.
+fn tinted(r: u8, g: u8, b: u8, tint: f64) -> String {
+    let mix = |value: u8| -> u8 {
+        let base = value as f64;
+        let out = if tint >= 0.0 {
+            base + (255.0 - base) * tint
+        } else {
+            base * (1.0 + tint)
+        };
+        out.round().clamp(0.0, 255.0) as u8
+    };
+    format!("#{:02X}{:02X}{:02X}", mix(r), mix(g), mix(b))
+}
+
+fn parse_styles(xml: &[u8], theme: &[String]) -> Vec<Xf> {
+    let text = String::from_utf8_lossy(xml);
+    let mut reader = Reader::from_str(&text);
+    let mut fonts: Vec<(bool, Option<String>)> = Vec::new();
     let mut font_bold = false;
+    let mut font_color: Option<ColorRef> = None;
+    let mut fills: Vec<Option<String>> = Vec::new();
+    let mut fill_solid = false;
+    let mut fill_color: Option<String> = None;
     let mut xfs: Vec<Xf> = Vec::new();
     let mut current_xf: Option<usize> = None;
     let mut in_fonts = 0usize;
+    let mut in_fills = 0usize;
+    let mut in_fill = 0usize;
     let mut in_cell_xfs = 0usize;
     let mut custom: HashMap<u32, String> = HashMap::new();
     let mut buf = Vec::new();
@@ -228,20 +432,45 @@ fn parse_styles(xml: &[u8]) -> Vec<Xf> {
                 let name = e.local_name().as_ref().to_string();
                 match name.as_str() {
                     "fonts" => in_fonts += 1,
-                    "font" if in_fonts > 0 => font_bold = false,
+                    "font" if in_fonts > 0 => {
+                        font_bold = false;
+                        font_color = None;
+                    }
                     "b" if in_fonts > 0 => font_bold = flag(&e),
+                    "color" if in_fonts > 0 => font_color = Some(ColorRef::of(&e)),
+                    "fills" => in_fills += 1,
+                    "fill" if in_fills > 0 => {
+                        in_fill += 1;
+                        fill_solid = false;
+                        fill_color = None;
+                    }
+                    "patternFill" if in_fill > 0 => {
+                        fill_solid = attr(&e, "patternType").as_deref() == Some("solid");
+                    }
+                    "fgColor" if in_fill > 0 && fill_solid => {
+                        fill_color = ColorRef::of(&e).resolve(theme);
+                    }
                     "cellXfs" => in_cell_xfs += 1,
                     "xf" if in_cell_xfs > 0 => {
                         let font_id = attr(&e, "fontId")
                             .and_then(|value| value.parse::<usize>().ok())
                             .unwrap_or(0);
+                        let fill_id = attr(&e, "fillId")
+                            .and_then(|value| value.parse::<usize>().ok())
+                            .unwrap_or(0);
                         let num_fmt = attr(&e, "numFmtId")
                             .and_then(|value| value.parse::<u32>().ok())
                             .unwrap_or(0);
+                        let (bold, fg) = fonts
+                            .get(font_id)
+                            .cloned()
+                            .unwrap_or((false, None));
                         xfs.push(Xf {
-                            bold: fonts.get(font_id).copied().unwrap_or(false),
+                            bold,
                             align: None,
                             kind: number_kind(num_fmt, custom.get(&num_fmt).map(String::as_str)),
+                            bg: fills.get(fill_id).cloned().flatten(),
+                            fg,
                         });
                         current_xf = Some(xfs.len() - 1);
                     }
@@ -263,19 +492,36 @@ fn parse_styles(xml: &[u8]) -> Vec<Xf> {
             Ok(Event::Empty(e)) => {
                 let name = e.local_name().as_ref().to_string();
                 match name.as_str() {
-                    "font" if in_fonts > 0 => fonts.push(false),
-                    "b" if in_fonts > 0 => font_bold = true,
+                    "font" if in_fonts > 0 => fonts.push((false, None)),
+                    "b" if in_fonts > 0 => font_bold = flag(&e),
+                    "color" if in_fonts > 0 => font_color = Some(ColorRef::of(&e)),
+                    "fill" if in_fills > 0 => fills.push(None),
+                    "patternFill" if in_fill > 0 => {
+                        fill_solid = attr(&e, "patternType").as_deref() == Some("solid");
+                    }
+                    "fgColor" if in_fill > 0 && fill_solid => {
+                        fill_color = ColorRef::of(&e).resolve(theme);
+                    }
                     "xf" if in_cell_xfs > 0 => {
                         let font_id = attr(&e, "fontId")
+                            .and_then(|value| value.parse::<usize>().ok())
+                            .unwrap_or(0);
+                        let fill_id = attr(&e, "fillId")
                             .and_then(|value| value.parse::<usize>().ok())
                             .unwrap_or(0);
                         let num_fmt = attr(&e, "numFmtId")
                             .and_then(|value| value.parse::<u32>().ok())
                             .unwrap_or(0);
+                        let (bold, fg) = fonts
+                            .get(font_id)
+                            .cloned()
+                            .unwrap_or((false, None));
                         xfs.push(Xf {
-                            bold: fonts.get(font_id).copied().unwrap_or(false),
+                            bold,
                             align: None,
                             kind: number_kind(num_fmt, custom.get(&num_fmt).map(String::as_str)),
+                            bg: fills.get(fill_id).cloned().flatten(),
+                            fg,
                         });
                         current_xf = Some(xfs.len() - 1);
                     }
@@ -307,7 +553,14 @@ fn parse_styles(xml: &[u8]) -> Vec<Xf> {
                 let name = e.local_name().as_ref().to_string();
                 match name.as_str() {
                     "fonts" => in_fonts = in_fonts.saturating_sub(1),
-                    "font" if in_fonts > 0 => fonts.push(font_bold),
+                    "font" if in_fonts > 0 => {
+                        fonts.push((font_bold, font_color.take().and_then(|c| c.resolve(theme))));
+                    }
+                    "fills" => in_fills = in_fills.saturating_sub(1),
+                    "fill" if in_fill > 0 => {
+                        in_fill -= 1;
+                        fills.push(fill_color.take());
+                    }
                     "cellXfs" => {
                         in_cell_xfs = in_cell_xfs.saturating_sub(1);
                         current_xf = None;
@@ -371,6 +624,20 @@ struct Grid {
     max_row: u32,
     max_col: u32,
     truncated: bool,
+    freeze: (u32, u32),
+    rules: Vec<CfRule>,
+}
+
+/// A conditional-formatting rule reduced to what the reader can paint.
+struct CfRule {
+    range: (u32, u32, u32, u32),
+    kind: CfKind,
+}
+
+enum CfKind {
+    /// (cfvo type, cfvo value, color) in document order.
+    Scale(Vec<(String, Option<f64>, String)>),
+    Bar(String),
 }
 
 struct Cell {
@@ -381,6 +648,9 @@ struct Cell {
     span: (u32, u32),
     formula: String,
     shared: bool,
+    bg: Option<String>,
+    fg: Option<String>,
+    bar: Option<(f64, String)>,
 }
 
 impl Grid {
@@ -402,6 +672,22 @@ impl Grid {
                         }
                         if let Some(align) = cell.align {
                             map.insert("a".to_string(), json!(align));
+                        }
+                        if let Some(bg) = &cell.bg {
+                            if bg != "#FFFFFF" {
+                                map.insert("bg".to_string(), json!(bg));
+                            }
+                        }
+                        if let Some((part, color)) = &cell.bar {
+                            map.insert(
+                                "bar".to_string(),
+                                json!({ "p": part, "c": color }),
+                            );
+                        }
+                        if let Some(fg) = &cell.fg {
+                            if fg != "#000000" {
+                                map.insert("fg".to_string(), json!(fg));
+                            }
                         }
                         if cell.numeric {
                             map.insert("n".to_string(), json!(true));
@@ -434,6 +720,7 @@ impl Grid {
             "cols": self.cols,
             "rows": rows,
             "merges": merges,
+            "freeze": [self.freeze.0, self.freeze.1],
             "truncated": self.truncated,
         })
     }
@@ -450,6 +737,8 @@ fn parse_sheet(xml: &[u8], shared: &[String], styles: &[Xf], date1904: bool) -> 
         max_row: 0,
         max_col: 0,
         truncated: false,
+        freeze: (0, 0),
+        rules: Vec::new(),
     };
 
     let mut row_index = 0u32;
@@ -466,7 +755,7 @@ fn parse_sheet(xml: &[u8], shared: &[String], styles: &[Xf], date1904: bool) -> 
     let mut in_formula = false;
     let mut formula_shared = false;
     let mut formula_si = String::new();
-    let mut shared_masters: HashMap<String, String> = HashMap::new();
+    let mut shared_masters: HashMap<String, (String, u32, u32)> = HashMap::new();
     let mut shared_pending: Vec<((u32, u32), String)> = Vec::new();
     let mut buf = Vec::new();
 
@@ -591,7 +880,7 @@ fn parse_sheet(xml: &[u8], shared: &[String], styles: &[Xf], date1904: bool) -> 
                             row_index += 1;
                         }
                         let raw = value_text.trim().to_string();
-                        let xf = styles.get(style_index).copied().unwrap_or_default();
+                        let xf = styles.get(style_index).cloned().unwrap_or_default();
                         let mut numeric = false;
                         let mut text = match cell_type.as_str() {
                             "s" => raw
@@ -655,7 +944,10 @@ fn parse_sheet(xml: &[u8], shared: &[String], styles: &[Xf], date1904: bool) -> 
                                     shared_pending.push((key, formula_si.clone()));
                                 }
                             } else if !formula_si.is_empty() {
-                                shared_masters.insert(formula_si.clone(), formula.clone());
+                                shared_masters.insert(
+                                    formula_si.clone(),
+                                    (formula.clone(), row_index, col_index),
+                                );
                             }
                         }
                         grid.cells.insert(
@@ -668,6 +960,9 @@ fn parse_sheet(xml: &[u8], shared: &[String], styles: &[Xf], date1904: bool) -> 
                                 span: (1, 1),
                                 formula,
                                 shared: formula_shared,
+                                bg: xf.bg.clone(),
+                                fg: xf.fg.clone(),
+                                bar: None,
                             },
                         );
                         col_index += 1;
@@ -698,11 +993,16 @@ fn parse_sheet(xml: &[u8], shared: &[String], styles: &[Xf], date1904: bool) -> 
     }
 
     // Followers of a shared formula carry only `si`; borrow the master's text
-    // so the tooltip still has something to show. References are not shifted.
+    // and shift its relative references by the row/column offset.
     for (key, si) in shared_pending {
-        if let Some(cell) = grid.cells.get_mut(&key) {
-            if let Some(master) = shared_masters.get(&si) {
-                cell.formula = master.clone();
+        if let Some((formula, master_row, master_col)) = shared_masters.get(&si) {
+            let shifted = shift_formula(
+                formula,
+                key.0 as i64 - *master_row as i64,
+                key.1 as i64 - *master_col as i64,
+            );
+            if let Some(cell) = grid.cells.get_mut(&key) {
+                cell.formula = shifted;
             }
         }
     }
@@ -724,7 +1024,291 @@ fn parse_sheet(xml: &[u8], shared: &[String], styles: &[Xf], date1904: bool) -> 
     }
     grid.max_row = grid.max_row.max(1);
     grid.max_col = grid.max_col.max(1);
+    parse_views_and_rules(xml, &mut grid);
+    apply_rules(&mut grid);
     grid
+}
+
+/// Sheet views (freeze panes) and conditional formatting live alongside the
+/// cells; they only need a light scan, not the full cell state machine.
+fn parse_views_and_rules(xml: &[u8], grid: &mut Grid) {
+    let text = String::from_utf8_lossy(xml);
+    let mut reader = Reader::from_str(&text);
+    let mut buf = Vec::new();
+    let mut range: Option<(u32, u32, u32, u32)> = None;
+    let mut kind = String::new();
+    let mut stops: Vec<(String, Option<f64>)> = Vec::new();
+    let mut colors: Vec<String> = Vec::new();
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) | Ok(Event::Empty(e)) => {
+                let name = e.local_name().as_ref().to_ascii_lowercase();
+                match name.as_str() {
+                    "pane" => set_freeze(grid, &e),
+                    "conditionalformatting" => {
+                        range = attr(&e, "sqref").and_then(|sqref| {
+                            let first = sqref.split_whitespace().next()?;
+                            let (a, b) = first.split_once(':').unwrap_or((first, first));
+                            let (r1, c1) = parse_ref(a)?;
+                            let (r2, c2) = parse_ref(b)?;
+                            Some((r1, c1, r2, c2))
+                        });
+                        kind.clear();
+                        stops.clear();
+                        colors.clear();
+                    }
+                    "cfrule" if range.is_some() => {
+                        kind = attr(&e, "type").unwrap_or_default();
+                        stops.clear();
+                        colors.clear();
+                    }
+                    "cfvo" if range.is_some() => {
+                        stops.push((
+                            attr(&e, "type").unwrap_or_else(|| "min".to_string()),
+                            attr(&e, "val").and_then(|value| value.parse::<f64>().ok()),
+                        ));
+                    }
+                    "color" if range.is_some() => {
+                        if let Some(rgb) = attr(&e, "rgb") {
+                            colors.push(rgb_color(&rgb));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(Event::End(e)) => {
+                let name = e.local_name().as_ref().to_ascii_lowercase();
+                if name == "cfrule" {
+                    if let Some(range) = range {
+                        match kind.as_str() {
+                            "colorScale" if colors.len() >= 2 => {
+                                let stops: Vec<(String, Option<f64>, String)> = stops
+                                    .iter()
+                                    .cloned()
+                                    .zip(colors.iter().cloned())
+                                    .map(|((kind, value), color)| (kind, value, color))
+                                    .collect();
+                                grid.rules.push(CfRule {
+                                    range,
+                                    kind: CfKind::Scale(stops),
+                                });
+                            }
+                            "dataBar" if !colors.is_empty() => {
+                                grid.rules.push(CfRule {
+                                    range,
+                                    kind: CfKind::Bar(colors[0].clone()),
+                                });
+                            }
+                            _ => {}
+                        }
+                    }
+                    range = None;
+                    kind.clear();
+                } else if name == "conditionalformatting" {
+                    range = None;
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+}
+
+fn set_freeze(grid: &mut Grid, e: &BytesStart) {
+    let state = attr(e, "state").unwrap_or_default();
+    if state != "frozen" && state != "frozenSplit" {
+        return;
+    }
+    if let Some((row, col)) = attr(e, "topLeftCell").and_then(|cell| parse_ref(&cell)) {
+        grid.freeze = (row.saturating_sub(1), col.saturating_sub(1));
+        return;
+    }
+    let rows = attr(e, "ySplit")
+        .and_then(|value| value.parse::<f64>().ok())
+        .unwrap_or(0.0)
+        .ceil() as u32;
+    let cols = attr(e, "xSplit")
+        .and_then(|value| value.parse::<f64>().ok())
+        .unwrap_or(0.0)
+        .ceil() as u32;
+    grid.freeze = (rows, cols);
+}
+
+fn rgb_color(rgb: &str) -> String {
+    let hex = rgb.trim_start_matches('#');
+    let hex = if hex.len() == 8 { &hex[2..] } else { hex };
+    format!("#{}", hex.to_ascii_uppercase())
+}
+
+/// Paint color scales and data bars; both need the numeric range of the rule.
+fn apply_rules(grid: &mut Grid) {
+    for rule in std::mem::take(&mut grid.rules) {
+        let (r1, c1, r2, c2) = rule.range;
+        let values: Vec<f64> = (r1..=r2)
+            .flat_map(|row| (c1..=c2).map(move |col| (row, col)))
+            .filter_map(|key| {
+                grid.cells
+                    .get(&key)
+                    .and_then(|cell| cell.text.replace(',', "").trim().parse::<f64>().ok())
+            })
+            .collect();
+        if values.is_empty() {
+            continue;
+        }
+        let low = values.iter().cloned().fold(f64::INFINITY, f64::min);
+        let high = values.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+        if !low.is_finite() || !high.is_finite() {
+            continue;
+        }
+        match &rule.kind {
+            CfKind::Bar(color) => {
+                for &(row, col) in grid.cells.keys().copied().collect::<Vec<_>>().iter() {
+                    if row < r1 || row > r2 || col < c1 || col > c2 {
+                        continue;
+                    }
+                    let Some(cell) = grid.cells.get_mut(&(row, col)) else { continue };
+                    let Ok(value) = cell.text.replace(',', "").trim().parse::<f64>() else { continue };
+                    let part = if high > low { (value - low) / (high - low) } else { 1.0 };
+                    cell.bar = Some((part.clamp(0.0, 1.0), color.clone()));
+                }
+            }
+            CfKind::Scale(stops) => {
+                let points: Vec<(f64, String)> = stops
+                    .iter()
+                    .map(|(kind, value, color)| {
+                        let at = match kind.as_str() {
+                            "min" => low,
+                            "max" => high,
+                            "num" => value.unwrap_or(low),
+                            _ => quantile(&values, value.unwrap_or(50.0)),
+                        };
+                        (at, color.clone())
+                    })
+                    .collect();
+                for &(row, col) in grid.cells.keys().copied().collect::<Vec<_>>().iter() {
+                    if row < r1 || row > r2 || col < c1 || col > c2 {
+                        continue;
+                    }
+                    let Some(cell) = grid.cells.get_mut(&(row, col)) else { continue };
+                    let Ok(value) = cell.text.replace(',', "").trim().parse::<f64>() else { continue };
+                    cell.bg = Some(scale_color(&points, value));
+                }
+            }
+        }
+    }
+}
+
+fn quantile(values: &[f64], percent: f64) -> f64 {
+    let mut sorted = values.to_vec();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let index = ((percent.clamp(0.0, 100.0) / 100.0) * (sorted.len() as f64 - 1.0)).round();
+    sorted[index as usize]
+}
+
+fn scale_color(stops: &[(f64, String)], value: f64) -> String {
+    let mut points = stops.to_vec();
+    points.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    let first = &points[0];
+    let last = &points[points.len() - 1];
+    if value <= first.0 {
+        return first.1.clone();
+    }
+    if value >= last.0 {
+        return last.1.clone();
+    }
+    for pair in points.windows(2) {
+        let (low, high) = (&pair[0], &pair[1]);
+        if value >= low.0 && value <= high.0 {
+            let span = (high.0 - low.0).max(f64::EPSILON);
+            return blend(&low.1, &high.1, (value - low.0) / span);
+        }
+    }
+    last.1.clone()
+}
+
+fn blend(from: &str, to: &str, t: f64) -> String {
+    let parse = |hex: &str| -> Option<(f64, f64, f64)> {
+        let hex = hex.trim_start_matches('#');
+        if hex.len() != 6 {
+            return None;
+        }
+        Some((
+            u8::from_str_radix(&hex[0..2], 16).ok()? as f64,
+            u8::from_str_radix(&hex[2..4], 16).ok()? as f64,
+            u8::from_str_radix(&hex[4..6], 16).ok()? as f64,
+        ))
+    };
+    let (Some(a), Some(b)) = (parse(from), parse(to)) else {
+        return from.to_string();
+    };
+    let mix = |x: f64, y: f64| (x + (y - x) * t).round().clamp(0.0, 255.0) as u8;
+    format!("#{:02X}{:02X}{:02X}", mix(a.0, b.0), mix(a.1, b.1), mix(a.2, b.2))
+}
+
+/// Shift the relative A1 references in a shared formula by (row, column).
+fn shift_formula(formula: &str, dr: i64, dc: i64) -> String {
+    if dr == 0 && dc == 0 {
+        return formula.to_string();
+    }
+    static REF: OnceLock<Regex> = OnceLock::new();
+    let re = REF.get_or_init(|| {
+        Regex::new(r#"(^|[^A-Za-z0-9_])(\$?)([A-Za-z]{1,3})(\$?)([0-9]{1,7})"#).unwrap()
+    });
+    let mut out = String::with_capacity(formula.len() + 16);
+    let mut last = 0usize;
+    for caps in re.captures_iter(formula) {
+        let whole = caps.get(0).unwrap();
+        let quotes = formula[..whole.start()].matches('"').count();
+        if quotes % 2 == 1 {
+            continue;
+        }
+        if formula[whole.end()..].starts_with('(') {
+            continue;
+        }
+        let col_abs = caps.get(2).map(|m| !m.as_str().is_empty()).unwrap_or(false);
+        let row_abs = caps.get(4).map(|m| !m.as_str().is_empty()).unwrap_or(false);
+        let col_text = caps.get(3).unwrap().as_str().to_ascii_uppercase();
+        let row_text = caps.get(5).unwrap().as_str();
+        let mut col = col_text
+            .chars()
+            .fold(0i64, |acc, ch| acc * 26 + (ch as i64 - 64));
+        let mut row: i64 = row_text.parse().unwrap_or(0);
+        if row == 0 {
+            continue;
+        }
+        if !col_abs {
+            col += dc;
+        }
+        if !row_abs {
+            row += dr;
+        }
+        if col < 1 || col > 16384 || row < 1 || row > 1_048_576 {
+            continue;
+        }
+        out.push_str(&formula[last..whole.start()]);
+        out.push_str(caps.get(1).unwrap().as_str());
+        if col_abs {
+            out.push('$');
+        }
+        out.push_str(&index_to_col(col));
+        if row_abs {
+            out.push('$');
+        }
+        out.push_str(&row.to_string());
+        last = whole.end();
+    }
+    out.push_str(&formula[last..]);
+    out
+}
+
+fn index_to_col(mut index: i64) -> String {
+    let mut chars = Vec::new();
+    while index > 0 {
+        chars.push((b'A' + ((index - 1) % 26) as u8) as char);
+        index = (index - 1) / 26;
+    }
+    chars.iter().rev().collect()
 }
 
 /// `AB12` -> (12, 28)

@@ -383,7 +383,7 @@ async fn api_doc(
             .to_ascii_lowercase();
         match ext.as_str() {
             "doc" | "docx" | "docm" => crate::doc::open(&file),
-            "xlsx" | "xlsm" | "csv" | "tsv" => crate::sheet::open(&file),
+            "xlsx" | "xlsm" | "xls" | "csv" | "tsv" => crate::sheet::open(&file),
             "pptx" | "pptm" => crate::deck::open(&file),
             "epub" => crate::epub::open(&file),
             _ => Err(ApiError::new(415, "不支持的文档格式")),

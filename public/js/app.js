@@ -1239,7 +1239,7 @@ function iconForTab(path, name) {
 /** Tab / breadcrumb icon for a document tab. */
 function docIconName(path) {
   const name = String(path || '').toLowerCase();
-  if (/\.(xlsx|xlsm|csv|tsv)$/.test(name)) return 'list';
+  if (/\.(xlsx|xlsm|xls|csv|tsv)$/.test(name)) return 'list';
   if (/\.(pptx|pptm)$/.test(name)) return 'monitor';
   if (/\.epub$/.test(name)) return 'book-open';
   return 'file-text';

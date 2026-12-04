@@ -919,6 +919,22 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
   border: 0;
   background: transparent;
 }
+.sheet-grid td.sheet-frozen-row,
+.sheet-grid th.sheet-frozen-row {
+  position: sticky;
+  z-index: 3;
+  background: var(--bg);
+}
+.sheet-grid td.sheet-frozen-col,
+.sheet-grid th.sheet-frozen-col {
+  position: sticky;
+  z-index: 2;
+  background: var(--bg);
+}
+.sheet-grid td.sheet-frozen-row.sheet-frozen-col {
+  z-index: 5;
+}
+.sheet-grid tr.sheet-frozen-row { position: static; }
 
 /* slide outline */
 .deck-view {
@@ -1023,6 +1039,25 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
 .deck-slide .doc-table th, .deck-slide .doc-table td { border-color: rgba(23, 32, 42, 0.2); }
 .deck-slide .doc-table th, .deck-slide .doc-table tr.doc-thead td { background: #eef2f6; }
 .deck-slide .doc-code { background: #eef2f6; }
+.deck-note-block {
+  margin-top: 22px;
+  padding-top: 12px;
+  border-top: 1px dashed rgba(23, 32, 42, 0.25);
+  color: #5c6673;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.deck-note-label {
+  display: inline-block;
+  margin-bottom: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #eef2f6;
+  color: #7a8492;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+}
+.deck-note-block p { margin: 0; white-space: pre-wrap; }
 
 /* epub */
 .book-sheet {

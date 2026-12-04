@@ -6,13 +6,13 @@ import { toast, baseName } from './ui.js';
 export const DOC_EXTS = new Set([
   'pdf',
   'doc', 'docx', 'docm',
-  'xlsx', 'xlsm', 'csv', 'tsv',
+  'xlsx', 'xlsm', 'xls', 'csv', 'tsv',
   'pptx', 'pptm',
   'epub',
 ]);
 
 const WORD_EXTS = new Set(['doc', 'docx', 'docm']);
-const SHEET_EXTS = new Set(['xlsx', 'xlsm', 'csv', 'tsv']);
+const SHEET_EXTS = new Set(['xlsx', 'xlsm', 'xls', 'csv', 'tsv']);
 const DECK_EXTS = new Set(['pptx', 'pptm']);
 const BOOK_EXTS = new Set(['epub']);
 
@@ -577,8 +577,17 @@ export class DocumentViewer {
     cols = Math.min(cols, 200);
     this.sheetRows = rows.length;
     this.sheetCols = cols;
+    const freeze = Array.isArray(sheet.freeze) ? sheet.freeze : [0, 0];
+    this.sheetFreezeRows = Math.min(Number(freeze[0]) || 0, rows.length);
+    this.sheetFreezeCols = Math.min(Number(freeze[1]) || 0, cols);
     this.sheetColumns = Array.from({ length: cols }, (_, i) => columnName(i));
     this.sheetWidths = this.measureColumns(rows, cols, sheet);
+    this.sheetLefts = [];
+    let left = 52;
+    for (let c = 0; c < cols; c++) {
+      this.sheetLefts.push(left);
+      left += this.sheetWidths[c];
+    }
 
     const table = this.sheetGrid;
     table.replaceChildren();
@@ -600,10 +609,14 @@ export class DocumentViewer {
     const corner = document.createElement('th');
     corner.className = 'sheet-corner';
     headRow.append(corner);
-    for (const name of this.sheetColumns) {
+    for (let c = 0; c < this.sheetColumns.length; c++) {
       const th = document.createElement('th');
       th.className = 'sheet-col';
-      th.textContent = name;
+      th.textContent = this.sheetColumns[c];
+      if (c < this.sheetFreezeCols) {
+        th.classList.add('sheet-frozen-col');
+        th.style.left = this.sheetLefts[c] + 'px';
+      }
       headRow.append(th);
     }
     thead.append(headRow);
@@ -642,14 +655,43 @@ export class DocumentViewer {
     return widths;
   }
 
-  makeSheetCell(data) {
+  isDarkColor(hex) {
+    const value = String(hex).replace('#', '');
+    if (value.length !== 6) return false;
+    const r = parseInt(value.slice(0, 2), 16);
+    const g = parseInt(value.slice(2, 4), 16);
+    const b = parseInt(value.slice(4, 6), 16);
+    return (0.299 * r + 0.587 * g + 0.114 * b) < 150;
+  }
+
+  makeSheetCell(data, rowIndex, colIndex) {
     const td = document.createElement('td');
+    const freezeRows = this.sheetFreezeRows || 0;
+    const freezeCols = this.sheetFreezeCols || 0;
+    if (rowIndex < freezeRows) {
+      td.classList.add('sheet-frozen-row');
+      td.style.top = 26 + rowIndex * ROW_H + 'px';
+    }
+    if (colIndex < freezeCols) {
+      td.classList.add('sheet-frozen-col');
+      td.style.left = (this.sheetLefts?.[colIndex] ?? 52) + 'px';
+    }
     if (!data || typeof data !== 'object') {
-      td.className = 'sheet-empty';
+      td.classList.add('sheet-empty');
       return td;
     }
     const text = String(data.v ?? '');
     td.textContent = text;
+    if (data.bar && typeof data.bar === 'object') {
+      const part = Math.max(0, Math.min(100, Number(data.bar.p) * 100 || 0));
+      const color = typeof data.bar.c === 'string' ? data.bar.c : '#638EC6';
+      td.style.background = `linear-gradient(to right, ${color} 0 ${part}%, transparent ${part}% 100%)`;
+    }
+    if (typeof data.bg === 'string' && data.bg) {
+      td.style.background = data.bg;
+      if (!data.fg && this.isDarkColor(data.bg)) td.style.color = '#fff';
+    }
+    if (typeof data.fg === 'string' && data.fg) td.style.color = data.fg;
     const formula = typeof data.f === 'string' ? data.f.trim() : '';
     if (formula) {
       td.classList.add('has-formula');
@@ -678,11 +720,15 @@ export class DocumentViewer {
       const indexCell = document.createElement('th');
       indexCell.className = 'sheet-row-num';
       indexCell.textContent = String(r + 1);
+      if (r < (this.sheetFreezeRows || 0)) {
+        indexCell.style.top = 26 + r * ROW_H + 'px';
+        indexCell.style.zIndex = '5';
+      }
       tr.append(indexCell);
       const row = Array.isArray(rows[r]) ? rows[r] : [];
       for (let c = 0; c < this.sheetCols; c++) {
         if (covered.has(`${r + 1}:${c + 1}`)) continue;
-        tr.append(this.makeSheetCell(row[c]));
+        tr.append(this.makeSheetCell(row[c], r, c));
       }
       tbody.append(tr);
     }
@@ -693,37 +739,46 @@ export class DocumentViewer {
     const tbody = this.sheetGrid?.querySelector('tbody');
     if (!tbody) return;
     const total = this.sheetRows;
-    const from = Math.max(0, Math.min(total, start));
+    const freezeRows = Math.min(this.sheetFreezeRows || 0, total);
+    const from = Math.max(freezeRows, Math.min(total, start));
     const to = Math.min(total, from + SHEET_WINDOW);
     const rows = this.sheets[this.sheetIndex]?.rows || [];
     const covered = this.sheetCovered || new Set();
     const fragment = document.createDocumentFragment();
     const colspan = this.sheetCols + 1;
 
-    if (from > 0) {
-      const spacer = document.createElement('tr');
-      spacer.className = 'sheet-spacer';
-      const cell = document.createElement('td');
-      cell.colSpan = colspan;
-      cell.style.height = from * ROW_H + 'px';
-      spacer.append(cell);
-      fragment.append(spacer);
-    }
-
-    for (let r = from; r < to; r++) {
+    const addRow = (r) => {
       const tr = document.createElement('tr');
       tr.style.height = ROW_H + 'px';
       const indexCell = document.createElement('th');
       indexCell.className = 'sheet-row-num';
       indexCell.textContent = String(r + 1);
+      if (r < freezeRows) {
+        indexCell.style.top = 26 + r * ROW_H + 'px';
+        indexCell.style.zIndex = '5';
+      }
       tr.append(indexCell);
       const row = Array.isArray(rows[r]) ? rows[r] : [];
       for (let c = 0; c < this.sheetCols; c++) {
         if (covered.has(`${r + 1}:${c + 1}`)) continue;
-        tr.append(this.makeSheetCell(row[c]));
+        tr.append(this.makeSheetCell(row[c], r, c));
       }
       fragment.append(tr);
+    };
+
+    for (let r = 0; r < freezeRows; r++) addRow(r);
+
+    if (from > freezeRows) {
+      const spacer = document.createElement('tr');
+      spacer.className = 'sheet-spacer';
+      const cell = document.createElement('td');
+      cell.colSpan = colspan;
+      cell.style.height = (from - freezeRows) * ROW_H + 'px';
+      spacer.append(cell);
+      fragment.append(spacer);
     }
+
+    for (let r = from; r < to; r++) addRow(r);
 
     if (to < total) {
       const spacer = document.createElement('tr');
@@ -743,7 +798,7 @@ export class DocumentViewer {
     if (!this.sheetBody || this.sheetRows <= SHEET_WINDOW * 2) return;
     const top = this.sheetBody.scrollTop;
     const headHeight = 26;
-    const first = Math.max(0, Math.floor(Math.max(0, top - headHeight) / ROW_H));
+    const first = (this.sheetFreezeRows || 0) + Math.max(0, Math.floor(Math.max(0, top - headHeight) / ROW_H));
     const { start, end } = this.sheetWindow;
     if (first < start + 2 || first > end - SHEET_WINDOW * 0.6) {
       this.renderSheetWindow(Math.max(0, first - SHEET_OVERSCAN));
@@ -814,6 +869,18 @@ export class DocumentViewer {
     header.append(num, title);
     this.deckSlide.append(header);
     this.renderBlocks(this.deckSlide, Array.isArray(slide.blocks) ? slide.blocks : []);
+    const notes = typeof slide.notes === 'string' ? slide.notes.trim() : '';
+    if (notes) {
+      const aside = document.createElement('aside');
+      aside.className = 'deck-note-block';
+      const label = document.createElement('span');
+      label.className = 'deck-note-label';
+      label.textContent = '备注';
+      const body = document.createElement('p');
+      body.textContent = notes;
+      aside.append(label, body);
+      this.deckSlide.append(aside);
+    }
     if (scrollTop) this.deckSlide.parentElement?.scrollTo(0, 0);
     for (const button of this.deckRail?.children || []) {
       button.classList.toggle('active', Number(button.dataset.index) === index);
@@ -840,7 +907,7 @@ export class DocumentViewer {
     if (this.deckView) this.deckView.hidden = true;
     if (this.sheet) {
       this.sheet.hidden = false;
-      this.sheet.className = 'doc-sheet book-sheet';
+      this.sheet.className = 'doc-sheet book-sheet epub-doc';
     }
     this.setBadge('EPUB');
     this.setZoomEnabled(false);
@@ -854,8 +921,19 @@ export class DocumentViewer {
       });
     }
     this.bookWarnings = Array.isArray(data.warnings) ? data.warnings : [];
+    this.bookCss = typeof data.css === 'string' ? data.css : '';
+    this.applyBookCss();
     this.showChapter(1);
     this.onChange?.();
+  }
+
+  applyBookCss() {
+    document.getElementById('doc-epub-css')?.remove();
+    if (!this.bookCss) return;
+    const style = document.createElement('style');
+    style.id = 'doc-epub-css';
+    style.textContent = this.bookCss;
+    document.head.append(style);
   }
 
   showChapter(number) {
@@ -898,8 +976,13 @@ export class DocumentViewer {
     host.append(note);
   }
 
-  renderBlocks(host, blocks) {
-    let list = null;
+  applyBookClass(node, block) {
+    if (this.mode !== 'book' || typeof block.cls !== 'string') return;
+    const tokens = block.cls.split(/\s+/).filter((token) => /^[A-Za-z][\w-]{0,40}$/.test(token));
+    if (tokens.length) node.classList.add(...tokens.slice(0, 8));
+  }
+
+  renderBlocks(host, blocks) {    let list = null;
     for (const block of blocks) {
       if (!block || typeof block !== 'object') continue;
       if (block.t === 'li') {
@@ -911,6 +994,7 @@ export class DocumentViewer {
         const item = document.createElement('li');
         const level = Number(block.level) || 0;
         if (level > 0) item.style.marginLeft = `${Math.min(6, level) * 1.4}em`;
+        this.applyBookClass(item, block);
         this.renderRuns(item, block.runs);
         list.append(item);
         continue;
@@ -920,6 +1004,7 @@ export class DocumentViewer {
         case 'h1': case 'h2': case 'h3': case 'h4': case 'h5': case 'h6': {
           const heading = document.createElement(block.t);
           heading.className = `doc-${block.t}`;
+          this.applyBookClass(heading, block);
           this.renderRuns(heading, block.runs);
           host.append(heading);
           break;
@@ -943,6 +1028,7 @@ export class DocumentViewer {
           const para = document.createElement('p');
           const align = block.align;
           if (align === 'center' || align === 'right') para.style.textAlign = align;
+          this.applyBookClass(para, block);
           this.renderRuns(para, block.runs);
           host.append(para);
         }
@@ -955,6 +1041,14 @@ export class DocumentViewer {
       if (!run || typeof run.text !== 'string' || !run.text) continue;
       let node = document.createElement('span');
       node.textContent = run.text;
+      if (run.rt) {
+        const ruby = document.createElement('ruby');
+        ruby.append(run.text);
+        const rt = document.createElement('rt');
+        rt.textContent = run.rt;
+        ruby.append(rt);
+        node = ruby;
+      }
       const decorations = [];
       if (run.underline) decorations.push('underline');
       if (run.strike) decorations.push('line-through');
