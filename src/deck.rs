@@ -478,6 +478,9 @@ struct SlideParser<'z, 'a, 'b> {
     para_align: String,
     shape_fill: Option<String>,
     shape_geom: String,
+    shape_rot: f64,
+    shadow: Option<(String, i64, i64, f64)>,
+    in_shadow: bool,
     shape_id: usize,
     shape_block_mark: usize,
     groups: Vec<GroupXf>,
@@ -492,6 +495,15 @@ struct GroupXf {
     ext: (i64, i64),
     ch_off: (i64, i64),
     ch_ext: (i64, i64),
+    rot: f64,
+}
+
+fn angle_deg(e: &BytesStart) -> f64 {
+    attr(e, "rot")
+        .or_else(|| attr(e, "dir"))
+        .and_then(|value| value.parse::<f64>().ok())
+        .map(|value| value / 60000.0)
+        .unwrap_or(0.0)
 }
 
 impl<'z, 'a, 'b> SlideParser<'z, 'a, 'b> {
@@ -554,6 +566,9 @@ impl<'z, 'a, 'b> SlideParser<'z, 'a, 'b> {
             para_align: String::new(),
             shape_fill: None,
             shape_geom: String::new(),
+            shape_rot: 0.0,
+            shadow: None,
+            in_shadow: false,
             shape_id: 0,
             shape_block_mark: 0,
             groups: Vec::new(),
@@ -659,6 +674,8 @@ impl<'z, 'a, 'b> SlideParser<'z, 'a, 'b> {
                     self.has_geom = false;
                     self.shape_fill = None;
                     self.shape_geom.clear();
+                    self.shape_rot = 0.0;
+                    self.shadow = None;
                     self.shape_id += 1;
                     self.shape_block_mark = self.blocks.len();
                 }
@@ -670,6 +687,12 @@ impl<'z, 'a, 'b> SlideParser<'z, 'a, 'b> {
                 self.has_geom = false;
                 self.shape_id += 1;
             }
+            "xfrm" if self.in_grp_pr => {
+                if let Some(group) = self.groups.last_mut() {
+                    group.rot = angle_deg(e);
+                }
+            }
+            "xfrm" if self.in_sp > 0 => self.shape_rot = angle_deg(e),
             "off" if self.in_sp > 0 || self.in_frame || self.in_pic => {
                 self.shape_off = (
                     attr(e, "x").and_then(|v| v.parse().ok()).unwrap_or(0),
@@ -696,11 +719,24 @@ impl<'z, 'a, 'b> SlideParser<'z, 'a, 'b> {
                     .and_then(|v| v.parse::<f64>().ok())
                     .map(|v| v / 100.0);
             }
+            "outerShdw" => {
+                self.in_shadow = true;
+                self.shadow = Some((
+                    "#000000".to_string(),
+                    attr(e, "blurRad").and_then(|v| v.parse().ok()).unwrap_or(0),
+                    attr(e, "dist").and_then(|v| v.parse().ok()).unwrap_or(0),
+                    angle_deg(e),
+                ));
+            }
             "solidFill" => {}
             "srgbClr" | "schemeClr" => {
                 let color = attr(e, "val").map(|value| self.resolve_color(&value));
                 if let Some(color) = color {
-                    if self.in_rpr {
+                    if self.in_shadow {
+                        if let Some(shadow) = self.shadow.as_mut() {
+                            shadow.0 = color;
+                        }
+                    } else if self.in_rpr {
                         self.run_color = Some(color);
                     } else if self.in_sp > 0 && self.shape_fill.is_none() {
                         self.shape_fill = Some(color);
@@ -886,6 +922,7 @@ impl<'z, 'a, 'b> SlideParser<'z, 'a, 'b> {
                 }
             }
             "graphicFrame" => self.in_frame = false,
+            "outerShdw" => self.in_shadow = false,
             "script" | "style" => self.skip = self.skip.saturating_sub(1),
             _ => {}
         }
@@ -998,9 +1035,10 @@ impl<'z, 'a, 'b> SlideParser<'z, 'a, 'b> {
     }
 
     /// Map a child-space rectangle through the open groups, innermost first.
-    fn slide_rect(&self, x: i64, y: i64, cx: i64, cy: i64) -> (i64, i64, i64, i64) {
+    fn slide_rect(&self, x: i64, y: i64, cx: i64, cy: i64) -> (i64, i64, i64, i64, f64) {
         let (mut x, mut y) = (x as f64, y as f64);
         let (mut cx, mut cy) = (cx as f64, cy as f64);
+        let mut rot = self.shape_rot;
         for group in self.groups.iter().rev() {
             let scale_x = if group.ch_ext.0 > 0 {
                 group.ext.0 as f64 / group.ch_ext.0 as f64
@@ -1016,8 +1054,24 @@ impl<'z, 'a, 'b> SlideParser<'z, 'a, 'b> {
             y = group.off.1 as f64 + (y - group.ch_off.1 as f64) * scale_y;
             cx *= scale_x;
             cy *= scale_y;
+            if group.rot != 0.0 {
+                let gx = group.off.0 as f64 + group.ext.0 as f64 / 2.0;
+                let gy = group.off.1 as f64 + group.ext.1 as f64 / 2.0;
+                let angle = group.rot.to_radians();
+                let dx = x + cx / 2.0 - gx;
+                let dy = y + cy / 2.0 - gy;
+                x = gx + dx * angle.cos() - dy * angle.sin() - cx / 2.0;
+                y = gy + dx * angle.sin() + dy * angle.cos() - cy / 2.0;
+                rot += group.rot;
+            }
         }
-        (x.round() as i64, y.round() as i64, cx.round() as i64, cy.round() as i64)
+        (
+            x.round() as i64,
+            y.round() as i64,
+            cx.round() as i64,
+            cy.round() as i64,
+            rot,
+        )
     }
 
     /// Put the shape rectangle on a block. Placeholders often inherit it from
@@ -1033,8 +1087,9 @@ impl<'z, 'a, 'b> SlideParser<'z, 'a, 'b> {
         } else {
             placeholder_rect(self.layout, &self.ph_type, self.ph_idx)
                 .or_else(|| placeholder_rect(self.master, &self.ph_type, self.ph_idx))
+                .map(|(x, y, cx, cy)| (x, y, cx, cy, 0.0))
         };
-        let Some((x, y, cx, cy)) = rect else { return };
+        let Some((x, y, cx, cy, rot)) = rect else { return };
         let map = block.as_object_mut().expect("block is an object");
         map.insert("x".to_string(), json!((x as f64 / EMU_PER_PX).round() as i64));
         map.insert("y".to_string(), json!((y as f64 / EMU_PER_PX).round() as i64));
@@ -1043,6 +1098,20 @@ impl<'z, 'a, 'b> SlideParser<'z, 'a, 'b> {
         map.insert("s".to_string(), json!(self.shape_id));
         if !self.shape_geom.is_empty() {
             map.insert("g".to_string(), json!(self.shape_geom));
+        }
+        if rot.abs() > 0.01 {
+            map.insert("r".to_string(), json!((rot * 100.0).round() / 100.0));
+        }
+        if let Some((color, blur, dist, dir)) = &self.shadow {
+            map.insert(
+                "shd".to_string(),
+                json!([
+                    color,
+                    (*blur as f64 / EMU_PER_PX).round() as i64,
+                    (*dist as f64 / EMU_PER_PX).round() as i64,
+                    (dir * 100.0).round() / 100.0
+                ]),
+            );
         }
     }
 
@@ -1080,17 +1149,20 @@ impl<'z, 'a, 'b> SlideParser<'z, 'a, 'b> {
             "src": format!("data:{};base64,{}", mime, base64(&bytes)),
         });
         if self.extent.0 > 0 && self.extent.1 > 0 {
-            let (_, _, w, h) = self.slide_rect(0, 0, self.extent.0 as i64, self.extent.1 as i64);
+            let (_, _, w, h, _) = self.slide_rect(0, 0, self.extent.0 as i64, self.extent.1 as i64);
             let map = block.as_object_mut().expect("image is an object");
             map.insert("w".to_string(), json!((w as f64 / EMU_PER_PX).round() as u64));
             map.insert("h".to_string(), json!((h as f64 / EMU_PER_PX).round() as u64));
         }
         if self.shape_ext.0 > 0 || self.extent.0 > 0 {
-            let (x, y, _, _) = self.slide_rect(self.shape_off.0, self.shape_off.1, 0, 0);
+            let (x, y, _, _, rot) = self.slide_rect(self.shape_off.0, self.shape_off.1, 0, 0);
             let map = block.as_object_mut().expect("image is an object");
             map.insert("x".to_string(), json!((x as f64 / EMU_PER_PX).round() as i64));
             map.insert("y".to_string(), json!((y as f64 / EMU_PER_PX).round() as i64));
             map.insert("s".to_string(), json!(self.shape_id));
+            if rot.abs() > 0.01 {
+                map.insert("r".to_string(), json!((rot * 100.0).round() / 100.0));
+            }
         }
         self.push_block(block);
     }

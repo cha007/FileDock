@@ -1323,6 +1323,16 @@ export class DocumentViewer {
       const shape = document.createElement('div');
       shape.className = 'deck-shape';
       if (typeof first.g === 'string' && first.g && first.g !== 'rect') shape.classList.add('deck-shape-geom');
+      if (Number.isFinite(Number(first.r)) && Math.abs(Number(first.r)) > 0.01) {
+        shape.style.transform = `rotate(${Number(first.r)}deg)`;
+      }
+      if (Array.isArray(first.shd)) {
+        const blur = Math.max(0, Number(first.shd[1]) || 0);
+        const dist = Number(first.shd[2]) || 0;
+        const angle = ((Number(first.shd[3]) || 0) * Math.PI) / 180;
+        const color = typeof first.shd[0] === 'string' ? first.shd[0] : 'rgba(0,0,0,0.35)';
+        shape.style.filter = `drop-shadow(${Math.round(dist * Math.cos(angle))}px ${Math.round(dist * Math.sin(angle))}px ${blur}px ${color})`;
+      }
       shape.style.left = Number(first.x) + 'px';
       shape.style.top = Number(first.y) + 'px';
       shape.style.width = Math.max(0, Number(first.w) || 0) + 'px';
@@ -1381,6 +1391,10 @@ export class DocumentViewer {
       pentagon: 'polygon(50% 0, 100% 38%, 82% 100%, 18% 100%, 0 38%)',
       hexagon: 'polygon(25% 0, 75% 0, 100% 50%, 75% 100%, 25% 100%, 0 50%)',
       chevron: 'polygon(0 0, 75% 0, 100% 50%, 75% 100%, 0 100%, 25% 50%)',
+      homePlate: 'polygon(0 0, 72% 0, 100% 50%, 72% 100%, 0 100%)',
+      plus: 'polygon(32% 0, 68% 0, 68% 32%, 100% 32%, 100% 68%, 68% 68%, 68% 100%, 32% 100%, 32% 68%, 0 68%, 0 32%, 32% 32%)',
+      octagon: 'polygon(30% 0, 70% 0, 100% 30%, 100% 70%, 70% 100%, 30% 100%, 0 70%, 0 30%)',
+      star5: 'polygon(50% 0, 61% 35%, 98% 35%, 68% 57%, 79% 91%, 50% 70%, 21% 91%, 32% 57%, 2% 35%, 39% 35%)',
       rightArrow: 'polygon(0 28%, 58% 28%, 58% 6%, 100% 50%, 58% 94%, 58% 72%, 0 72%)',
       leftArrow: 'polygon(100% 28%, 42% 28%, 42% 6%, 0 50%, 42% 94%, 42% 72%, 100% 72%)',
       upArrow: 'polygon(28% 100%, 28% 42%, 6% 42%, 50% 0, 94% 42%, 72% 42%, 72% 100%)',
