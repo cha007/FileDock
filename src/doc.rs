@@ -45,7 +45,22 @@ pub fn open(path: &Path) -> ApiResult<Value> {
     let mut doc = if data.starts_with(b"PK\x03\x04") {
         read_docx(&data)?
     } else if data.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
-        read_doc(&data)?
+        // Word 97-2003 layout lives in binary structures; when a local Word is
+        // available we let it convert to OOXML once, then read that instead.
+        match converted_docx(path) {
+            Some(bytes) => {
+                let mut value = read_docx(&bytes)?;
+                if let Value::Object(map) = &mut value {
+                    map.insert("format".to_string(), json!("doc"));
+                    map.insert(
+                        "warnings".to_string(),
+                        json!(["旧版 .doc 已由本机 Word 转换为 OOXML 后预览"]),
+                    );
+                }
+                value
+            }
+            None => read_doc(&data)?,
+        }
     } else if matches!(ext.as_str(), "doc" | "docx" | "docm") {
         return Err(ApiError::new(415, "文档内容无法识别，可能已损坏"));
     } else {
@@ -728,6 +743,80 @@ fn media_entry(target: &str) -> Option<String> {
 }
 
 // ---------------------------------------------------------------- doc (Word 97)
+
+/// Convert a `.doc` to `.docx` through the locally installed Word. Results are
+/// cached in the temp directory, keyed by path, size and mtime, so reopening a
+/// file does not start Word again. Returns `None` when Word is unavailable or
+/// the conversion fails; callers then fall back to plain text extraction.
+fn converted_docx(path: &Path) -> Option<Vec<u8>> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let meta = std::fs::metadata(path).ok()?;
+    let key = {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        path.hash(&mut hasher);
+        meta.len().hash(&mut hasher);
+        crate::fsutil::mtime_ms(&meta).to_bits().hash(&mut hasher);
+        hasher.finish()
+    };
+    let dir = std::env::temp_dir().join("filedock-doc-cache");
+    std::fs::create_dir_all(&dir).ok()?;
+    let target = dir.join(format!("{:016x}.docx", key));
+    if let Ok(bytes) = std::fs::read(&target) {
+        if bytes.starts_with(b"PK\x03\x04") {
+            return Some(bytes);
+        }
+    }
+
+    let quote = |value: &str| value.replace('\'', "''");
+    let script = format!(
+        "$ErrorActionPreference='Stop'; \
+         $word=New-Object -ComObject Word.Application; \
+         $word.Visible=$false; $word.DisplayAlerts=0; \
+         try {{ $doc=$word.Documents.Open('{}',$false,$true); \
+                 $doc.SaveAs([ref]'{}',[ref]16); $doc.Close(0) }} \
+         finally {{ $word.Quit() }}",
+        quote(&path.to_string_lossy()),
+        quote(&target.to_string_lossy())
+    );
+    let mut child = std::process::Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            &script,
+        ])
+        .spawn()
+        .ok()?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(25);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    return None;
+                }
+                break;
+            }
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(80));
+            }
+            _ => {
+                let _ = child.kill();
+                return None;
+            }
+        }
+    }
+    let bytes = std::fs::read(&target).ok()?;
+    if bytes.starts_with(b"PK\x03\x04") {
+        Some(bytes)
+    } else {
+        None
+    }
+}
 
 fn read_doc(data: &[u8]) -> ApiResult<Value> {
     let mut file = cfb::CompoundFile::open(std::io::Cursor::new(data))
