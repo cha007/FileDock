@@ -178,6 +178,58 @@ pub fn force_close(window: &WebviewWindow, state: &AppState) {
     let _ = window.destroy();
 }
 
+/// The window is created without decorations, so the taskbar has to get its
+/// icon from the window class / WM_SETICON. Tauri leaves the big icon unset in
+/// that case and Windows falls back to a blank document glyph, so pull the icon
+/// that the build embedded into our own executable and install it here.
+#[cfg(windows)]
+fn apply_window_icon(window: &WebviewWindow) {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::Shell::ExtractIconExW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        HICON, SendMessageW, SetClassLongPtrW, GCLP_HICON, GCLP_HICONSM, ICON_BIG, ICON_SMALL,
+        WM_SETICON,
+    };
+
+    let Ok(hwnd) = window.hwnd() else { return };
+    let mut path = [0u16; 1024];
+    unsafe {
+        let len = windows::Win32::System::LibraryLoader::GetModuleFileNameW(None, &mut path);
+        if len == 0 || len as usize >= path.len() {
+            return;
+        }
+        let mut big = HICON::default();
+        let mut small = HICON::default();
+        let found = ExtractIconExW(
+            PCWSTR(path.as_ptr()),
+            0,
+            Some(&mut big),
+            Some(&mut small),
+            1,
+        );
+        if found == 0 {
+            return;
+        }
+        for (kind, icon) in [(ICON_BIG, big), (ICON_SMALL, small)] {
+            if !icon.is_invalid() {
+                SendMessageW(
+                    hwnd,
+                    WM_SETICON,
+                    Some(WPARAM(kind as usize)),
+                    Some(LPARAM(icon.0 as isize)),
+                );
+            }
+        }
+        if !big.is_invalid() {
+            SetClassLongPtrW(hwnd, GCLP_HICON, big.0 as isize);
+        }
+        if !small.is_invalid() {
+            SetClassLongPtrW(hwnd, GCLP_HICONSM, small.0 as isize);
+        }
+    }
+}
+
 /// WebView2 keeps browser shortcuts such as Ctrl+F / Ctrl+P / F5 for itself and
 /// shows its own find bar at the top of the window. They cannot be cancelled
 /// from page JavaScript, so turn them off at the WebView2 level and let the
@@ -225,6 +277,8 @@ pub fn create_main_window(
     }
 
     let window = builder.build()?;
+    #[cfg(windows)]
+    apply_window_icon(&window);
     #[cfg(windows)]
     disable_browser_accelerators(&window);
     if saved.maximized {

@@ -20,6 +20,9 @@ sha1 = "0.10"
 flate2 = "1"
 regex = "1"
 natord = "1"
+# Word documents: .docx is an OOXML zip, .doc is a compound file.
+quick-xml = "0.42"
+cfb = "0.14"
 rust-embed = "8"
 dirs = "6"
 getrandom = "0.2"
@@ -29,7 +32,12 @@ percent-encoding = "2"
 # Used to turn off WebView2's own Ctrl+F / Ctrl+P / F5 accelerators so the
 # app can handle those shortcuts itself (see window.rs).
 webview2-com = "=0.39.1"
-windows = "=0.62.2"
+windows = { version = "=0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [profile.release]
 opt-level = "s"
