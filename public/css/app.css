@@ -1105,6 +1105,25 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
   overflow: hidden;
   box-sizing: border-box;
 }
+.deck-shape-bg {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+}
+.deck-shape > p,
+.deck-shape > img,
+.deck-shape > table {
+  position: relative;
+  z-index: 1;
+}
+.deck-shape-geom {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 4px;
+}
+.deck-shape-geom > p { width: 100%; }
 .deck-canvas-text,
 .deck-canvas-title {
   margin: 0;

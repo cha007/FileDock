@@ -1322,11 +1322,18 @@ export class DocumentViewer {
       }
       const shape = document.createElement('div');
       shape.className = 'deck-shape';
+      if (typeof first.g === 'string' && first.g && first.g !== 'rect') shape.classList.add('deck-shape-geom');
       shape.style.left = Number(first.x) + 'px';
       shape.style.top = Number(first.y) + 'px';
       shape.style.width = Math.max(0, Number(first.w) || 0) + 'px';
       shape.style.height = Math.max(0, Number(first.h) || 0) + 'px';
-      if (typeof first.fill === 'string' && first.fill) shape.style.background = first.fill;
+      if (typeof first.fill === 'string' && first.fill) {
+        const bg = document.createElement('div');
+        bg.className = 'deck-shape-bg';
+        bg.style.background = first.fill;
+        this.applyShapeGeometry(bg, first.g);
+        shape.append(bg);
+      }
       for (const block of group) {
         if (block.t === 'img') {
           const img = document.createElement('img');
@@ -1361,6 +1368,41 @@ export class DocumentViewer {
     this.deckCanvas = { wrap, canvas, width: Number(slide.w), height: Number(slide.h) };
     requestAnimationFrame(() => this.layoutDeckCanvas());
     return wrap;
+  }
+
+  applyShapeGeometry(node, geom) {
+    if (typeof geom !== 'string' || !geom) return;
+    const clips = {
+      triangle: 'polygon(50% 0, 100% 100%, 0 100%)',
+      rtTriangle: 'polygon(0 0, 100% 100%, 0 100%)',
+      diamond: 'polygon(50% 0, 100% 50%, 50% 100%, 0 50%)',
+      parallelogram: 'polygon(20% 0, 100% 0, 80% 100%, 0 100%)',
+      trapezoid: 'polygon(20% 0, 80% 0, 100% 100%, 0 100%)',
+      pentagon: 'polygon(50% 0, 100% 38%, 82% 100%, 18% 100%, 0 38%)',
+      hexagon: 'polygon(25% 0, 75% 0, 100% 50%, 75% 100%, 25% 100%, 0 50%)',
+      chevron: 'polygon(0 0, 75% 0, 100% 50%, 75% 100%, 0 100%, 25% 50%)',
+      rightArrow: 'polygon(0 28%, 58% 28%, 58% 6%, 100% 50%, 58% 94%, 58% 72%, 0 72%)',
+      leftArrow: 'polygon(100% 28%, 42% 28%, 42% 6%, 0 50%, 42% 94%, 42% 72%, 100% 72%)',
+      upArrow: 'polygon(28% 100%, 28% 42%, 6% 42%, 50% 0, 94% 42%, 72% 42%, 72% 100%)',
+      downArrow: 'polygon(28% 0, 28% 58%, 6% 58%, 50% 100%, 94% 58%, 72% 58%, 72% 0)',
+      flowChartDecision: 'polygon(50% 0, 100% 50%, 50% 100%, 0 50%)',
+      flowChartData: 'polygon(18% 0, 100% 0, 82% 100%, 0 100%)',
+      flowChartDocument: 'polygon(0 0, 100% 0, 100% 82%, 75% 100%, 50% 84%, 25% 100%, 0 82%)',
+      flowChartTerminator: 'inset(0 round 999px)',
+    };
+    if (clips[geom]) {
+      node.style.clipPath = clips[geom];
+      return;
+    }
+    const radius = {
+      roundRect: '12px',
+      round2SameRect: '12px',
+      round2DiagRect: '12px',
+      round1Rect: '12px',
+      ellipse: '50%',
+      oval: '50%',
+    }[geom];
+    if (radius) node.style.borderRadius = radius;
   }
 
   layoutDeckCanvas() {

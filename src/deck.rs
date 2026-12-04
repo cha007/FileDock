@@ -477,6 +477,7 @@ struct SlideParser<'z, 'a, 'b> {
     run_size: Option<f64>,
     para_align: String,
     shape_fill: Option<String>,
+    shape_geom: String,
     shape_id: usize,
     shape_block_mark: usize,
     groups: Vec<GroupXf>,
@@ -552,6 +553,7 @@ impl<'z, 'a, 'b> SlideParser<'z, 'a, 'b> {
             run_size: None,
             para_align: String::new(),
             shape_fill: None,
+            shape_geom: String::new(),
             shape_id: 0,
             shape_block_mark: 0,
             groups: Vec::new(),
@@ -656,6 +658,7 @@ impl<'z, 'a, 'b> SlideParser<'z, 'a, 'b> {
                     self.shape_ext = (0, 0);
                     self.has_geom = false;
                     self.shape_fill = None;
+                    self.shape_geom.clear();
                     self.shape_id += 1;
                     self.shape_block_mark = self.blocks.len();
                 }
@@ -680,6 +683,11 @@ impl<'z, 'a, 'b> SlideParser<'z, 'a, 'b> {
                 );
                 if self.shape_ext.0 > 0 && self.shape_ext.1 > 0 {
                     self.has_geom = true;
+                }
+            }
+            "prstGeom" => {
+                if self.in_sp > 0 {
+                    self.shape_geom = attr(e, "prst").unwrap_or_default();
                 }
             }
             "rPr" | "defRPr" => {
@@ -1033,6 +1041,9 @@ impl<'z, 'a, 'b> SlideParser<'z, 'a, 'b> {
         map.insert("w".to_string(), json!((cx as f64 / EMU_PER_PX).round() as i64));
         map.insert("h".to_string(), json!((cy as f64 / EMU_PER_PX).round() as i64));
         map.insert("s".to_string(), json!(self.shape_id));
+        if !self.shape_geom.is_empty() {
+            map.insert("g".to_string(), json!(self.shape_geom));
+        }
     }
 
     fn push_block(&mut self, block: Value) {
