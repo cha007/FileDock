@@ -56,6 +56,7 @@ const DEFAULT_SETTINGS = {
   autosave: false,
   showTrailing: false,
   restore: true,
+  showDemo: true,
   sidebarWidth: 276,
   sidebarVisible: true,
   previewWidth: 0,
@@ -238,6 +239,8 @@ function applySettings() {
   }
   const sideBtn = $('btnSidebar');
   if (sideBtn) sideBtn.classList.toggle('active', settings.sidebarVisible);
+  const demoBtn = document.querySelector('#welcome [data-action="open-demo"]');
+  if (demoBtn) demoBtn.hidden = !settings.showDemo;
   if (editor) {
     editor.setOption('lineWrapping', !!settings.wrap);
     editor.setOption('showTrailingSpace', !!settings.showTrailing);
@@ -2881,6 +2884,8 @@ function openSettings() {
   trailingCb.addEventListener('change', () => { settings.showTrailing = trailingCb.checked; saveSettings(); applySettings(); });
   const restoreCb = h('input', { type: 'checkbox', checked: settings.restore });
   restoreCb.addEventListener('change', () => { settings.restore = restoreCb.checked; saveSettings(); });
+  const demoCb = h('input', { type: 'checkbox', checked: settings.showDemo });
+  demoCb.addEventListener('change', () => { settings.showDemo = demoCb.checked; saveSettings(); applySettings(); });
 
   const ignoreCaseCb = h('input', { type: 'checkbox', checked: settings.compare.ignoreCase });
   ignoreCaseCb.addEventListener('change', () => { settings.compare.ignoreCase = ignoreCaseCb.checked; saveSettings(); });
@@ -2906,7 +2911,8 @@ function openSettings() {
       row('主题', themeSeg),
       row('编辑器字号', fontSel),
       row('自动换行', wrapCb, '长行在编辑器中折行显示'),
-      row('显示空白字符', trailingCb, '高亮行尾空格与制表符')
+      row('显示空白字符', trailingCb, '高亮行尾空格与制表符'),
+      row('显示示例对比', demoCb, '在欢迎页显示“打开示例对比”按钮')
     ),
     h('section', { class: 'settings-section' },
       h('h3', {}, icon('indent'), '编辑器'),
