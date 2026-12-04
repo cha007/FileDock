@@ -935,6 +935,32 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
   z-index: 5;
 }
 .sheet-grid tr.sheet-frozen-row { position: static; }
+.sheet-charts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding: 18px 14px 28px;
+  border-top: 1px solid var(--border);
+}
+.sheet-chart {
+  margin: 0;
+  padding: 10px 12px 8px;
+  background: var(--bg-elev2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.sheet-chart figcaption {
+  margin-bottom: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.sheet-chart-svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  background: #fff;
+  border-radius: 4px;
+}
 
 /* slide outline */
 .deck-view {

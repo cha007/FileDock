@@ -635,7 +635,230 @@ export class DocumentViewer {
     } else {
       this.renderSheetWindow(0);
     }
+    this.renderSheetCharts(Array.isArray(sheet.charts) ? sheet.charts : []);
     this.onChange?.();
+  }
+
+  renderSheetCharts(charts) {
+    this.sheetCharts?.remove();
+    this.sheetCharts = null;
+    if (!this.sheetBody || !charts.length) return;
+    const host = document.createElement('div');
+    host.className = 'sheet-charts';
+    for (const chart of charts.slice(0, 6)) {
+      const card = document.createElement('figure');
+      card.className = 'sheet-chart';
+      const caption = document.createElement('figcaption');
+      caption.textContent = chart.title || `图表（${chart.anchor || ''}）`;
+      card.append(caption, this.buildChartSvg(chart));
+      host.append(card);
+    }
+    this.sheetBody.append(host);
+    this.sheetCharts = host;
+  }
+
+  buildChartSvg(chart) {
+    const NS = 'http://www.w3.org/2000/svg';
+    const W = 560;
+    const H = 300;
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+    svg.setAttribute('width', String(W));
+    svg.setAttribute('height', String(H));
+    svg.setAttribute('class', 'sheet-chart-svg');
+    const palette = ['#4F81BD', '#C0504D', '#9BBB59', '#8064A2', '#4BACC6', '#F79646'];
+    const series = Array.isArray(chart.series) ? chart.series.filter((s) => Array.isArray(s.vals)) : [];
+    if (!series.length) return svg;
+    const el = (name, attrs, text) => {
+      const node = document.createElementNS(NS, name);
+      for (const [key, value] of Object.entries(attrs || {})) node.setAttribute(key, String(value));
+      if (text !== undefined) node.textContent = text;
+      svg.append(node);
+      return node;
+    };
+
+    if (chart.kind === 'pie') {
+      const vals = series[0].vals.map((v) => Math.max(0, Number(v) || 0));
+      const cats = series[0].cats || [];
+      const total = vals.reduce((sum, v) => sum + v, 0) || 1;
+      const cx = 190;
+      const cy = H / 2;
+      const r = 105;
+      let angle = -Math.PI / 2;
+      vals.forEach((value, index) => {
+        const sweep = (value / total) * Math.PI * 2;
+        const x1 = cx + r * Math.cos(angle);
+        const y1 = cy + r * Math.sin(angle);
+        const x2 = cx + r * Math.cos(angle + sweep);
+        const y2 = cy + r * Math.sin(angle + sweep);
+        const large = sweep > Math.PI ? 1 : 0;
+        el('path', {
+          d: `M${cx} ${cy} L${x1} ${y1} A${r} ${r} 0 ${large} 1 ${x2} ${y2} Z`,
+          fill: palette[index % palette.length],
+          stroke: '#fff',
+          'stroke-width': 1,
+        });
+        angle += sweep;
+      });
+      cats.slice(0, 8).forEach((cat, index) => {
+        const y = 70 + index * 22;
+        el('rect', { x: 340, y: y - 9, width: 12, height: 12, fill: palette[index % palette.length], rx: 2 });
+        const share = ((vals[index] / total) * 100).toFixed(1);
+        el('text', { x: 358, y: y + 1, 'font-size': 12, fill: '#333' }, `${cat}  ${share}%`);
+      });
+      return svg;
+    }
+
+    const labels = series[0].cats || [];
+    const count = Math.max(1, ...series.map((s) => s.vals.length));
+    const all = series.flatMap((s) => s.vals.map(Number)).filter(Number.isFinite);
+    const rawMax = Math.max(1, ...all);
+    const niceStep = (value) => {
+      const mag = 10 ** Math.floor(Math.log10(value));
+      for (const factor of [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10]) {
+        if (value <= factor * mag) return factor * mag;
+      }
+      return 10 * mag;
+    };
+    const drawLegend = (x0, y0) => {
+      if (series.length < 2) return;
+      let x = x0;
+      series.forEach((serie, si) => {
+        const name = serie.name || `系列 ${si + 1}`;
+        el('rect', { x, y: y0, width: 10, height: 10, fill: palette[si % palette.length], rx: 2 });
+        el('text', { x: x + 14, y: y0 + 9, 'font-size': 11, fill: '#5c6673' }, name);
+        x += 24 + name.length * 7;
+      });
+    };
+
+    if (chart.kind === 'bar') {
+      const top = Math.max(1, ...series.flatMap((s) => s.vals.map(Number)).filter(Number.isFinite));
+      const size = niceStep(top / 4);
+      const maxBar = size * Math.ceil((top * 1.02) / size);
+      const longest = labels.length ? Math.max(...labels.map((label) => String(label).length)) : 4;
+      const padB = { l: Math.min(110, longest * 12 + 10), r: 18, t: series.length > 1 ? 34 : 16, b: 34 };
+      const width = W - padB.l - padB.r;
+      const height = H - padB.t - padB.b;
+      const xOf = (value) => padB.l + (Math.max(0, value) / maxBar) * width;
+      for (let i = 0; i <= 4; i++) {
+        const value = (maxBar * i) / 4;
+        const x = xOf(value);
+        el('line', { x1: x, y1: padB.t, x2: x, y2: padB.t + height, stroke: '#e3e8ef', 'stroke-width': 1 });
+        el('text', { x, y: padB.t + height + 16, 'text-anchor': 'middle', 'font-size': 10, fill: '#8a94a3' },
+          Number.isInteger(value) ? String(value) : value.toFixed(1));
+      }
+      const lane = height / count;
+      const barH = Math.max(3, Math.min(18, (lane * 0.7) / series.length));
+      series.forEach((serie, si) => {
+        serie.vals.forEach((raw, index) => {
+          const value = Number(raw);
+          if (!Number.isFinite(value)) return;
+          const y = padB.t + index * lane + lane * 0.15 + si * barH;
+          el('rect', {
+            x: padB.l,
+            y,
+            width: Math.max(1, xOf(value) - padB.l),
+            height: barH,
+            fill: palette[si % palette.length],
+            rx: 1,
+          });
+        });
+      });
+      for (let index = 0; index < count; index++) {
+        const label = String(labels[index] ?? index + 1);
+        const short = label.length > 8 ? `${label.slice(0, 7)}…` : label;
+        el('text', { x: padB.l - 8, y: padB.t + index * lane + lane / 2 + 4, 'text-anchor': 'end', 'font-size': 10, fill: '#5c6673' }, short);
+      }
+      drawLegend(padB.l, 12);
+      return svg;
+    }
+    const dataMin = Math.min(0, ...all);
+    const trend = chart.kind === 'line' || chart.kind === 'area';
+    // Excel auto-scales trend charts instead of anchoring them at zero.
+    const lo = all.length ? Math.min(...all) : 0;
+    const floor = trend ? lo : Math.min(0, ...all);
+    let tick = niceStep(Math.max(1, (rawMax - floor) / 4));
+    let min = trend ? Math.floor(floor / tick) * tick : Math.min(0, dataMin);
+    for (let i = 0; i < 12 && min + tick * 4 < rawMax * 1.02; i++) {
+      tick = niceStep(tick * 1.01);
+      min = trend ? Math.floor(floor / tick) * tick : Math.min(0, dataMin);
+    }
+    const max = min + tick * 4;
+    const pad = { l: 46, r: 16, t: series.length > 1 ? 34 : 14, b: 42 };
+    const plotW = W - pad.l - pad.r;
+    const plotH = H - pad.t - pad.b;
+    const yOf = (value) => pad.t + plotH - ((value - min) / (max - min || 1)) * plotH;
+
+    for (let i = 0; i <= 4; i++) {
+      const value = min + ((max - min) * i) / 4;
+      const y = yOf(value);
+      el('line', { x1: pad.l, y1: y, x2: W - pad.r, y2: y, stroke: '#e3e8ef', 'stroke-width': 1 });
+      el('text', { x: pad.l - 6, y: y + 4, 'text-anchor': 'end', 'font-size': 10, fill: '#8a94a3' },
+        Number.isInteger(value) ? String(value) : value.toFixed(1));
+    }
+
+    const band = plotW / count;
+    if (chart.kind === 'col') {
+      const barW = Math.max(3, (band * 0.7) / series.length);
+      series.forEach((serie, si) => {
+        serie.vals.forEach((raw, index) => {
+          const value = Number(raw);
+          if (!Number.isFinite(value)) return;
+          const x = pad.l + index * band + band * 0.15 + si * barW;
+          const y = yOf(value);
+          el('rect', {
+            x,
+            y,
+            width: barW,
+            height: Math.max(1, yOf(min) - y),
+            fill: palette[si % palette.length],
+            rx: 1,
+          });
+        });
+      });
+    } else {
+      series.forEach((serie, si) => {
+        let d = '';
+        let started = false;
+        serie.vals.forEach((raw, index) => {
+          const value = Number(raw);
+          if (!Number.isFinite(value)) return;
+          const x = pad.l + index * band + band / 2;
+          const y = yOf(value);
+          d += `${started ? 'L' : 'M'}${x} ${y} `;
+          started = true;
+          if (count <= 20) el('circle', { cx: x, cy: y, r: 3, fill: palette[si % palette.length] });
+        });
+        if (!started) return;
+        if (chart.kind === 'area') {
+          const baseY = yOf(Math.max(0, min));
+          const firstX = pad.l + band / 2;
+          const lastX = pad.l + (serie.vals.length - 1) * band + band / 2;
+          el('path', {
+            d: `${d} L${lastX} ${baseY} L${firstX} ${baseY} Z`,
+            fill: palette[si % palette.length],
+            opacity: 0.25,
+          });
+        }
+        el('path', { d: d.trim(), fill: 'none', stroke: palette[si % palette.length], 'stroke-width': 2 });
+      });
+    }
+
+    const step = Math.ceil(count / 8);
+    for (let index = 0; index < count; index += step) {
+      const label = String(labels[index] ?? index + 1);
+      const short = label.length > 8 ? `${label.slice(0, 7)}…` : label;
+      el('text', {
+        x: pad.l + index * band + band / 2,
+        y: H - pad.b + 16,
+        'text-anchor': 'middle',
+        'font-size': 10,
+        fill: '#5c6673',
+      }, short);
+    }
+
+    drawLegend(pad.l, 12);
+    return svg;
   }
 
   measureColumns(rows, cols, sheet) {

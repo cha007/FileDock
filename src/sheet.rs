@@ -170,6 +170,8 @@ fn read_xlsx(data: &[u8]) -> ApiResult<Value> {
     if sheets.len() > MAX_SHEETS {
         warnings.push(format!("工作表较多，仅显示前 {} 个", MAX_SHEETS));
     }
+    let mut grids: Vec<Grid> = Vec::new();
+    let mut entries: Vec<String> = Vec::new();
     for (name, rid) in sheets.iter().take(MAX_SHEETS) {
         let Some(target) = rels.get(rid) else { continue };
         let Some(entry) = resolve_entry("xl", target) else { continue };
@@ -178,6 +180,14 @@ fn read_xlsx(data: &[u8]) -> ApiResult<Value> {
         grid.name = name.clone();
         if grid.truncated && !warnings.iter().any(|item| item.contains("行列")) {
             warnings.push(format!("部分工作表超过 {} 行 / {} 列，已截断", MAX_ROWS, MAX_COLS));
+        }
+        grids.push(grid);
+        entries.push(entry);
+    }
+    let charts = chart_sets(&zip, &entries, &grids);
+    for (index, mut grid) in grids.into_iter().enumerate() {
+        if let Some(list) = charts.get(index) {
+            grid.charts = list.clone();
         }
         out.push(grid.into_json());
     }
@@ -626,6 +636,7 @@ struct Grid {
     truncated: bool,
     freeze: (u32, u32),
     rules: Vec<CfRule>,
+    charts: Vec<Value>,
 }
 
 /// A conditional-formatting rule reduced to what the reader can paint.
@@ -715,14 +726,21 @@ impl Grid {
             .iter()
             .map(|(r1, c1, r2, c2)| json!([r1, c1, r2, c2]))
             .collect();
-        json!({
+        let mut value = json!({
             "name": self.name,
             "cols": self.cols,
             "rows": rows,
             "merges": merges,
             "freeze": [self.freeze.0, self.freeze.1],
             "truncated": self.truncated,
-        })
+        });
+        if !self.charts.is_empty() {
+            value
+                .as_object_mut()
+                .expect("sheet is an object")
+                .insert("charts".to_string(), json!(self.charts));
+        }
+        value
     }
 }
 
@@ -739,6 +757,7 @@ fn parse_sheet(xml: &[u8], shared: &[String], styles: &[Xf], date1904: bool) -> 
         truncated: false,
         freeze: (0, 0),
         rules: Vec::new(),
+        charts: Vec::new(),
     };
 
     let mut row_index = 0u32;
@@ -1403,6 +1422,400 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
     let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+// ---------------------------------------------------------------- charts
+
+const MAX_CHARTS: usize = 6;
+const MAX_SERIES: usize = 12;
+const MAX_POINTS: usize = 60;
+
+#[derive(Default)]
+struct ChartSeries {
+    name: String,
+    cats_ref: String,
+    vals_ref: String,
+    cats: Vec<String>,
+    vals: Vec<f64>,
+    values: Vec<f64>,
+}
+
+impl ChartSeries {
+    fn resolve(&mut self, grids: &HashMap<&str, &Grid>) {
+        if self.values.is_empty() {
+            if let Some((values, cats)) = resolve_range(grids, &self.vals_ref, &self.cats_ref) {
+                self.values = values;
+                if self.cats.is_empty() {
+                    self.cats = cats;
+                }
+            }
+        }
+        if self.name.contains('!') {
+            if let Some(label) = first_cell_text(grids, &self.name) {
+                self.name = label;
+            }
+        }
+        self.values.truncate(MAX_POINTS);
+        self.cats.truncate(MAX_POINTS);
+    }
+}
+
+/// Charts live in drawings anchored on a worksheet. Each entry in the result
+/// corresponds to the sheet at the same index.
+fn chart_sets(zip: &Zip, entries: &[String], grids: &[Grid]) -> Vec<Vec<Value>> {
+    let mut by_name: HashMap<&str, &Grid> = HashMap::new();
+    for grid in grids {
+        by_name.insert(grid.name.as_str(), grid);
+    }
+    let mut out = Vec::new();
+    for entry in entries {
+        let mut list = Vec::new();
+        for (chart_path, anchor) in drawing_charts(zip, entry) {
+            let Some(bytes) = zip.entry(&chart_path) else { continue };
+            if let Some(chart) = parse_chart(&bytes, &by_name, &anchor) {
+                list.push(chart);
+            }
+            if list.len() >= MAX_CHARTS {
+                break;
+            }
+        }
+        out.push(list);
+    }
+    out
+}
+
+fn drawing_charts(zip: &Zip, sheet_entry: &str) -> Vec<(String, String)> {
+    let rel_entry = format!(
+        "xl/worksheets/_rels/{}.rels",
+        sheet_entry.rsplit('/').next().unwrap_or("sheet.xml")
+    );
+    let Some(rels_bytes) = zip.entry(&rel_entry) else { return Vec::new() };
+    let rels = pack::relationships(&rels_bytes);
+    let Some(drawing_path) = rels
+        .values()
+        .find(|target| target.contains("drawing"))
+        .and_then(|target| resolve_entry("xl/worksheets", target))
+    else {
+        return Vec::new();
+    };
+    let Some(drawing) = zip.entry(&drawing_path) else { return Vec::new() };
+    let drawing_rels = {
+        let rel = format!(
+            "xl/drawings/_rels/{}.rels",
+            drawing_path.rsplit('/').next().unwrap_or("drawing.xml")
+        );
+        zip.entry(&rel)
+            .map(|bytes| pack::relationships(&bytes))
+            .unwrap_or_default()
+    };
+
+    let text = String::from_utf8_lossy(&drawing);
+    let mut reader = Reader::from_str(&text);
+    let mut buf = Vec::new();
+    let mut out = Vec::new();
+    let mut in_from = false;
+    let mut from = (0u32, 0u32);
+    let mut from_tag = String::new();
+    let mut rid = String::new();
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) => {
+                let name = e.local_name().as_ref().to_string();
+                match name.as_str() {
+                    "from" => {
+                        in_from = true;
+                        from = (0, 0);
+                    }
+                    "chart" => rid = attr_q(&e, "r:id").unwrap_or_default(),
+                    "col" | "row" if in_from => from_tag = name,
+                    _ => {}
+                }
+            }
+            Ok(Event::Empty(e)) => {
+                if e.local_name().as_ref() == "chart" {
+                    rid = attr_q(&e, "r:id").unwrap_or_default();
+                }
+            }
+            Ok(Event::Text(e)) => {
+                if in_from && !from_tag.is_empty() {
+                    let value = e.xml_content(XmlVersion::Implicit1_0);
+                    if let Ok(index) = value.trim().parse::<u32>() {
+                        if from_tag == "col" {
+                            from.0 = index;
+                        } else {
+                            from.1 = index;
+                        }
+                    }
+                }
+            }
+            Ok(Event::End(e)) => {
+                let name = e.local_name().as_ref().to_string();
+                if name == "from" {
+                    in_from = false;
+                    from_tag.clear();
+                } else if matches!(name.as_str(), "col" | "row") {
+                    from_tag.clear();
+                } else if matches!(
+                    name.as_str(),
+                    "twoCellAnchor" | "oneCellAnchor" | "absoluteAnchor"
+                ) {
+                    if !rid.is_empty() {
+                        if let Some(target) = drawing_rels.get(&rid) {
+                            if let Some(path) = resolve_entry("xl/drawings", target) {
+                                out.push((path, cell_name(from.1, from.0)));
+                            }
+                        }
+                    }
+                    rid.clear();
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    out
+}
+
+fn cell_name(row: u32, col: u32) -> String {
+    format!("{}{}", index_to_col(col as i64 + 1), row + 1)
+}
+
+fn parse_chart(xml: &[u8], grids: &HashMap<&str, &Grid>, anchor: &str) -> Option<Value> {
+    let text = String::from_utf8_lossy(xml);
+    let mut reader = Reader::from_str(&text);
+    let mut buf = Vec::new();
+    let mut kind = String::new();
+    let mut title = String::new();
+    let mut title_done = false;
+    let mut in_title = false;
+    let mut this_series: Vec<Value> = Vec::new();
+    let mut cur: Option<ChartSeries> = None;
+    let mut field = String::new();
+    let mut in_f = false;
+    let mut f_text = String::new();
+    let mut in_v = false;
+    let mut v_text = String::new();
+    let mut in_pt = false;
+
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) => {
+                let name = e.local_name().as_ref().to_string();
+                match name.as_str() {
+                    "barChart" => {
+                        kind = if attr(&e, "val").as_deref() == Some("bar") {
+                            "bar".to_string()
+                        } else {
+                            "col".to_string()
+                        }
+                    }
+                    "lineChart" => kind = "line".to_string(),
+                    "pieChart" | "doughnutChart" => kind = "pie".to_string(),
+                    "areaChart" => kind = "area".to_string(),
+                    "title" if !title_done => in_title = true,
+                    "ser" => cur = Some(ChartSeries::default()),
+                    "tx" | "cat" | "val" if cur.is_some() => field = name.clone(),
+                    "f" => {
+                        in_f = true;
+                        f_text.clear();
+                    }
+                    "pt" => in_pt = true,
+                    "v" => {
+                        in_v = true;
+                        v_text.clear();
+                    }
+                    _ => {}
+                }
+            }
+            Ok(Event::Empty(e)) => {
+                // `<c:barDir val="bar"/>` is self-closing in most writers.
+                if e.local_name().as_ref() == "barDir" {
+                    kind = if attr(&e, "val").as_deref() == Some("bar") {
+                        "bar".to_string()
+                    } else {
+                        "col".to_string()
+                    };
+                }
+            }
+            Ok(Event::Text(e)) => {
+                if in_f {
+                    f_text.push_str(&e.xml_content(XmlVersion::Implicit1_0));
+                } else if in_v {
+                    v_text.push_str(&e.xml_content(XmlVersion::Implicit1_0));
+                } else if in_title {
+                    let chunk = e.xml_content(XmlVersion::Implicit1_0);
+                    if !chunk.trim().is_empty() {
+                        title.push_str(chunk.trim());
+                    }
+                }
+            }
+            Ok(Event::End(e)) => {
+                let name = e.local_name().as_ref().to_string();
+                match name.as_str() {
+                    "f" => {
+                        in_f = false;
+                        if let Some(series) = cur.as_mut() {
+                            match field.as_str() {
+                                "tx" => series.name = f_text.trim().to_string(),
+                                "cat" => series.cats_ref = f_text.trim().to_string(),
+                                "val" => series.vals_ref = f_text.trim().to_string(),
+                                _ => {}
+                            }
+                        }
+                    }
+                    "v" => {
+                        in_v = false;
+                        if in_pt {
+                            if let Some(series) = cur.as_mut() {
+                                match field.as_str() {
+                                    "cat" => series.cats.push(v_text.trim().to_string()),
+                                    "val" => series
+                                        .vals
+                                        .push(v_text.trim().parse::<f64>().unwrap_or(f64::NAN)),
+                                    "tx" if series.name.is_empty() => {
+                                        series.name = v_text.trim().to_string()
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                    "pt" => in_pt = false,
+                    "ser" => {
+                        if let Some(mut series) = cur.take() {
+                            series.resolve(grids);
+                            if !series.values.is_empty() && this_series.len() < MAX_SERIES {
+                                this_series.push(json!({
+                                    "name": series.name,
+                                    "cats": series.cats,
+                                    "vals": series.values,
+                                }));
+                            }
+                        }
+                    }
+                    "title" => {
+                        in_title = false;
+                        if !title.trim().is_empty() {
+                            title_done = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    if kind.is_empty() || this_series.is_empty() {
+        return None;
+    }
+    // Row-wise pie data arrives as one single-value series per cell; fold them
+    // back into a single set of slices.
+    if kind == "pie" && this_series.len() > 1 {
+        let single = this_series
+            .iter()
+            .all(|serie| serie["vals"].as_array().map(Vec::len) == Some(1));
+        if single {
+            let labels: Vec<String> = this_series[0]["cats"]
+                .as_array()
+                .map(|cats| {
+                    cats.iter()
+                        .filter_map(|cat| cat.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut vals = Vec::new();
+            for serie in this_series.iter() {
+                if let Some(value) = serie["vals"].as_array().and_then(|v| v.first()) {
+                    vals.push(value.clone());
+                }
+            }
+            let mut cats = Vec::new();
+            for index in 0..vals.len() {
+                cats.push(
+                    labels
+                        .get(index)
+                        .cloned()
+                        .or_else(|| {
+                            this_series[index]["cats"]
+                                .as_array()
+                                .and_then(|c| c.first())
+                                .and_then(|c| c.as_str())
+                                .map(str::to_string)
+                        })
+                        .unwrap_or_else(|| format!("第 {} 项", index + 1)),
+                );
+            }
+            this_series = vec![json!({ "name": "", "cats": cats, "vals": vals })];
+        }
+    }
+    Some(json!({
+        "kind": kind,
+        "title": title,
+        "anchor": anchor,
+        "series": this_series,
+    }))
+}
+
+/// Turn `'Sheet 1'!$B$2:$B$9` into numbers and category labels.
+fn resolve_range(
+    grids: &HashMap<&str, &Grid>,
+    vals_ref: &str,
+    cats_ref: &str,
+) -> Option<(Vec<f64>, Vec<String>)> {
+    let (sheet, r1, c1, r2, c2) = split_range(vals_ref)?;
+    let grid = grids.get(sheet.as_str())?;
+    let mut values = Vec::new();
+    for row in r1..=r2 {
+        for col in c1..=c2 {
+            let value = grid
+                .cells
+                .get(&(row, col))
+                .and_then(|cell| cell.text.replace(',', "").trim().parse::<f64>().ok())
+                .unwrap_or(f64::NAN);
+            values.push(value);
+            if values.len() >= MAX_POINTS {
+                break;
+            }
+        }
+    }
+    let mut cats = Vec::new();
+    if let Some((sheet, a, b, c, d)) = split_range(cats_ref) {
+        if let Some(cat_grid) = grids.get(sheet.as_str()) {
+            for row in a..=c {
+                for col in b..=d {
+                    if let Some(cell) = cat_grid.cells.get(&(row, col)) {
+                        cats.push(cell.text.clone());
+                    }
+                    if cats.len() >= MAX_POINTS {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    Some((values, cats))
+}
+
+fn first_cell_text(grids: &HashMap<&str, &Grid>, reference: &str) -> Option<String> {
+    let (sheet, r1, c1, _, _) = split_range(reference)?;
+    let grid = grids.get(sheet.as_str())?;
+    grid.cells
+        .get(&(r1, c1))
+        .map(|cell| cell.text.clone())
+        .filter(|text| !text.trim().is_empty())
+}
+
+fn split_range(reference: &str) -> Option<(String, u32, u32, u32, u32)> {    let (sheet, cells) = reference.rsplit_once('!')?;
+    let sheet = sheet.trim().trim_matches('\'').replace("''", "'");
+    let (start, end) = cells.split_once(':').unwrap_or((cells, cells));
+    let start = start.replace('$', "");
+    let end = end.replace('$', "");
+    let (r1, c1) = parse_ref(&start)?;
+    let (r2, c2) = parse_ref(&end)?;
+    Some((sheet, r1, c1, r2, c2))
 }
 
 // ---------------------------------------------------------------- csv
