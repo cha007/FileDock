@@ -6,7 +6,7 @@
 //! encryption.
 
 use crate::error::ApiError;
-use quick_xml::events::BytesStart;
+use quick_xml::events::{BytesRef, BytesStart};
 use quick_xml::XmlVersion;
 use std::io::Read;
 
@@ -21,6 +21,24 @@ pub fn check_file(data_len: u64) -> Result<(), ApiError> {
         return Err(ApiError::new(413, "文档超过 64MB，无法预览"));
     }
     Ok(())
+}
+
+/// quick-xml reports `&amp;` / `&#65;` as a separate `Event::GeneralRef`, so a
+/// Text-only reader silently drops them. Resolve the predefined and numeric
+/// references into the destination string.
+pub fn push_ref(out: &mut String, entity: &BytesRef) {
+    if let Ok(Some(ch)) = entity.resolve_char_ref() {
+        out.push(ch);
+        return;
+    }
+    match &**entity {
+        "amp" => out.push('&'),
+        "lt" => out.push('<'),
+        "gt" => out.push('>'),
+        "quot" => out.push('"'),
+        "apos" => out.push('\''),
+        _ => {}
+    }
 }
 
 pub fn base64(data: &[u8]) -> String {

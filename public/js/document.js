@@ -642,6 +642,30 @@ export class DocumentViewer {
     return widths;
   }
 
+  makeSheetCell(data) {
+    const td = document.createElement('td');
+    if (!data || typeof data !== 'object') {
+      td.className = 'sheet-empty';
+      return td;
+    }
+    const text = String(data.v ?? '');
+    td.textContent = text;
+    const formula = typeof data.f === 'string' ? data.f.trim() : '';
+    if (formula) {
+      td.classList.add('has-formula');
+      td.title = `=${formula}` + (data.fs ? '（共享公式）' : '');
+    } else {
+      td.title = text.length > 80 ? text : '';
+    }
+    if (data.n) td.classList.add('is-number');
+    if (data.b) td.classList.add('is-bold');
+    if (data.a === 'center') td.classList.add('is-center');
+    if (data.a === 'right') td.classList.add('is-right');
+    if (data.cs) td.colSpan = Number(data.cs);
+    if (data.rs) td.rowSpan = Number(data.rs);
+    return td;
+  }
+
   fillSheetRows(start, end) {
     const tbody = this.sheetGrid?.querySelector('tbody');
     if (!tbody) return;
@@ -658,22 +682,7 @@ export class DocumentViewer {
       const row = Array.isArray(rows[r]) ? rows[r] : [];
       for (let c = 0; c < this.sheetCols; c++) {
         if (covered.has(`${r + 1}:${c + 1}`)) continue;
-        const data = row[c];
-        const td = document.createElement('td');
-        if (!data || typeof data !== 'object') {
-          td.className = 'sheet-empty';
-        } else {
-          const text = String(data.v ?? '');
-          td.textContent = text;
-          td.title = text.length > 80 ? text : '';
-          if (data.n) td.classList.add('is-number');
-          if (data.b) td.classList.add('is-bold');
-          if (data.a === 'center') td.classList.add('is-center');
-          if (data.a === 'right') td.classList.add('is-right');
-          if (data.cs) td.colSpan = Number(data.cs);
-          if (data.rs) td.rowSpan = Number(data.rs);
-        }
-        tr.append(td);
+        tr.append(this.makeSheetCell(row[c]));
       }
       tbody.append(tr);
     }
@@ -711,22 +720,7 @@ export class DocumentViewer {
       const row = Array.isArray(rows[r]) ? rows[r] : [];
       for (let c = 0; c < this.sheetCols; c++) {
         if (covered.has(`${r + 1}:${c + 1}`)) continue;
-        const data = row[c];
-        const td = document.createElement('td');
-        if (!data || typeof data !== 'object') {
-          td.className = 'sheet-empty';
-        } else {
-          const text = String(data.v ?? '');
-          td.textContent = text;
-          td.title = text.length > 80 ? text : '';
-          if (data.n) td.classList.add('is-number');
-          if (data.b) td.classList.add('is-bold');
-          if (data.a === 'center') td.classList.add('is-center');
-          if (data.a === 'right') td.classList.add('is-right');
-          if (data.cs) td.colSpan = Number(data.cs);
-          if (data.rs) td.rowSpan = Number(data.rs);
-        }
-        tr.append(td);
+        tr.append(this.makeSheetCell(row[c]));
       }
       fragment.append(tr);
     }

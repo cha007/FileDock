@@ -222,6 +222,13 @@ impl<'a> DocxParser<'a> {
                         self.push_text(&text);
                     }
                 }
+                Ok(Event::GeneralRef(e)) => {
+                    if self.in_text && self.skip_depth == 0 {
+                        let mut text = String::new();
+                        crate::pack::push_ref(&mut text, &e);
+                        self.push_text(&text);
+                    }
+                }
                 Ok(Event::Eof) => break,
                 Err(_) => {
                     self.warnings.push("文档正文包含无法解析的内容，已尽量展示可读部分".to_string());

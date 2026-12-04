@@ -902,6 +902,18 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
 .sheet-grid td.is-center { text-align: center; }
 .sheet-grid td.is-right { text-align: right; }
 .sheet-grid td.is-bold { font-weight: 600; }
+.sheet-grid td.has-formula { position: relative; }
+.sheet-grid td.has-formula::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  border-style: solid;
+  border-width: 0 5px 5px 0;
+  border-color: transparent var(--accent) transparent transparent;
+  opacity: 0.55;
+  pointer-events: none;
+}
 .sheet-grid tr.sheet-spacer td {
   padding: 0;
   border: 0;

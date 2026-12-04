@@ -3,7 +3,8 @@
 //!
 //! Both produce the same grid payload, which the webview draws as a virtual
 //! sheet with sticky headers. Formulas are not evaluated: the cached value
-//! stored by Excel is shown instead.
+//! stored by Excel is shown instead, while the formula text travels along for
+//! a cell tooltip.
 
 use crate::error::{ApiError, ApiResult};
 use crate::pack::{self, attr, attr_q, resolve_entry, Zip};
@@ -167,6 +168,15 @@ fn parse_shared_strings(xml: &[u8]) -> Vec<String> {
                         let value = e.xml_content(XmlVersion::Implicit1_0);
                         if text.len() < MAX_CELL_CHARS {
                             text.push_str(&value);
+                        }
+                    }
+                }
+            }
+            Ok(Event::GeneralRef(e)) => {
+                if in_text && skip == 0 {
+                    if let Some(text) = current.as_mut() {
+                        if text.len() < MAX_CELL_CHARS {
+                            pack::push_ref(text, &e);
                         }
                     }
                 }
@@ -369,6 +379,8 @@ struct Cell {
     align: Option<&'static str>,
     numeric: bool,
     span: (u32, u32),
+    formula: String,
+    shared: bool,
 }
 
 impl Grid {
@@ -399,6 +411,12 @@ impl Grid {
                         }
                         if cell.span.1 > 1 {
                             map.insert("rs".to_string(), json!(cell.span.1));
+                        }
+                        if !cell.formula.is_empty() {
+                            map.insert("f".to_string(), json!(cell.formula));
+                            if cell.shared {
+                                map.insert("fs".to_string(), json!(true));
+                            }
                         }
                         Value::Object(map)
                     }
@@ -444,6 +462,12 @@ fn parse_sheet(xml: &[u8], shared: &[String], styles: &[Xf], date1904: bool) -> 
     let mut in_inline = false;
     let mut in_inline_text = false;
     let mut cells_used = 0usize;
+    let mut formula_text = String::new();
+    let mut in_formula = false;
+    let mut formula_shared = false;
+    let mut formula_si = String::new();
+    let mut shared_masters: HashMap<String, String> = HashMap::new();
+    let mut shared_pending: Vec<((u32, u32), String)> = Vec::new();
     let mut buf = Vec::new();
 
     loop {
@@ -460,6 +484,9 @@ fn parse_sheet(xml: &[u8], shared: &[String], styles: &[Xf], date1904: bool) -> 
                     }
                     "c" => {
                         value_text.clear();
+                        formula_text.clear();
+                        formula_shared = false;
+                        formula_si.clear();
                         cell_type = attr(&e, "t").unwrap_or_default();
                         style_index = attr(&e, "s")
                             .and_then(|value| value.parse::<usize>().ok())
@@ -472,6 +499,11 @@ fn parse_sheet(xml: &[u8], shared: &[String], styles: &[Xf], date1904: bool) -> 
                         }
                     }
                     "v" => in_value = true,
+                    "f" => {
+                        in_formula = true;
+                        formula_shared = attr(&e, "t").as_deref() == Some("shared");
+                        formula_si = attr(&e, "si").unwrap_or_default();
+                    }
                     "is" => in_inline = true,
                     "t" if in_inline => in_inline_text = true,
                     "col" => {
@@ -509,6 +541,11 @@ fn parse_sheet(xml: &[u8], shared: &[String], styles: &[Xf], date1904: bool) -> 
             Ok(Event::Empty(e)) => {
                 let name = e.local_name().as_ref().to_string();
                 match name.as_str() {
+                    "f" => {
+                        // `<f t="shared" si="0"/>` on the followers of a shared formula.
+                        formula_shared = attr(&e, "t").as_deref() == Some("shared");
+                        formula_si = attr(&e, "si").unwrap_or_default();
+                    }
                     "mergeCell" => {
                         if let Some(reference) = attr(&e, "ref") {
                             if let Some((a, b)) = reference.split_once(':') {
@@ -546,6 +583,7 @@ fn parse_sheet(xml: &[u8], shared: &[String], styles: &[Xf], date1904: bool) -> 
                 match name.as_str() {
                     "row" => in_row = false,
                     "v" => in_value = false,
+                    "f" => in_formula = false,
                     "is" => in_inline = false,
                     "t" => in_inline_text = false,
                     "c" => {
@@ -574,7 +612,13 @@ fn parse_sheet(xml: &[u8], shared: &[String], styles: &[Xf], date1904: bool) -> 
                             text.truncate(MAX_CELL_CHARS);
                             text.push('…');
                         }
-                        if text.is_empty() {
+                        let mut formula = formula_text.trim().to_string();
+                        if formula.chars().count() > MAX_CELL_CHARS {
+                            formula.truncate(MAX_CELL_CHARS);
+                            formula.push('…');
+                        }
+                        let has_formula = !formula.is_empty() || formula_shared;
+                        if text.is_empty() && !has_formula {
                             col_index += 1;
                             continue;
                         }
@@ -602,16 +646,28 @@ fn parse_sheet(xml: &[u8], shared: &[String], styles: &[Xf], date1904: bool) -> 
                             continue;
                         }
                         cells_used += 1;
+                        let key = (row_index, col_index);
                         grid.max_row = grid.max_row.max(row_index);
                         grid.max_col = grid.max_col.max(col_index);
+                        if formula_shared {
+                            if formula.is_empty() {
+                                if !formula_si.is_empty() {
+                                    shared_pending.push((key, formula_si.clone()));
+                                }
+                            } else if !formula_si.is_empty() {
+                                shared_masters.insert(formula_si.clone(), formula.clone());
+                            }
+                        }
                         grid.cells.insert(
-                            (row_index, col_index),
+                            key,
                             Cell {
                                 text,
                                 bold: xf.bold,
                                 align: xf.align,
                                 numeric,
                                 span: (1, 1),
+                                formula,
+                                shared: formula_shared,
                             },
                         );
                         col_index += 1;
@@ -620,15 +676,35 @@ fn parse_sheet(xml: &[u8], shared: &[String], styles: &[Xf], date1904: bool) -> 
                 }
             }
             Ok(Event::Text(e)) => {
-                if (in_value || in_inline_text) && value_text.len() < MAX_CELL_CHARS * 4 {
+                if in_formula && formula_text.len() < MAX_CELL_CHARS * 4 {
+                    let value = e.xml_content(XmlVersion::Implicit1_0);
+                    formula_text.push_str(&value);
+                } else if (in_value || in_inline_text) && value_text.len() < MAX_CELL_CHARS * 4 {
                     let value = e.xml_content(XmlVersion::Implicit1_0);
                     value_text.push_str(&value);
+                }
+            }
+            Ok(Event::GeneralRef(e)) => {
+                if in_formula {
+                    pack::push_ref(&mut formula_text, &e);
+                } else if in_value || in_inline_text {
+                    pack::push_ref(&mut value_text, &e);
                 }
             }
             Ok(Event::Eof) | Err(_) => break,
             _ => {}
         }
         buf.clear();
+    }
+
+    // Followers of a shared formula carry only `si`; borrow the master's text
+    // so the tooltip still has something to show. References are not shifted.
+    for (key, si) in shared_pending {
+        if let Some(cell) = grid.cells.get_mut(&key) {
+            if let Some(master) = shared_masters.get(&si) {
+                cell.formula = master.clone();
+            }
+        }
     }
 
     // Apply merges: the anchor keeps the text and a span, covered cells vanish.

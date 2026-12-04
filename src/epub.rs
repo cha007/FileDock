@@ -338,6 +338,13 @@ impl<'z, 'a> ChapterParser<'z, 'a> {
                         self.push_text(&text);
                     }
                 }
+                Ok(Event::GeneralRef(e)) => {
+                    if self.skip == 0 {
+                        let mut text = String::new();
+                        crate::pack::push_ref(&mut text, &e);
+                        self.push_text(&text);
+                    }
+                }
                 Ok(Event::Eof) => break,
                 Err(_) => {
                     failed = true;

@@ -257,6 +257,13 @@ impl<'z, 'a, 'b> SlideParser<'z, 'a, 'b> {
                         self.push_text(&text);
                     }
                 }
+                Ok(Event::GeneralRef(e)) => {
+                    if self.in_text && self.skip == 0 {
+                        let mut text = String::new();
+                        crate::pack::push_ref(&mut text, &e);
+                        self.push_text(&text);
+                    }
+                }
                 Ok(Event::Eof) => break,
                 Err(_) => {
                     self.warnings.push("幻灯片包含无法解析的内容".to_string());
