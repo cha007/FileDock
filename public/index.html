@@ -237,6 +237,43 @@
               </div>
             </div>
           </section>
+
+          <section id="docPane" class="pane" hidden>
+            <div class="image-toolbar doc-toolbar">
+              <button class="tool-btn" id="docPrev" title="上一页 (PageUp)" disabled><span data-icon="chevron-left"></span></button>
+              <span class="image-counter" id="docCounter"></span>
+              <button class="tool-btn" id="docNext" title="下一页 (PageDown)" disabled><span data-icon="chevron-right"></span></button>
+              <div class="tool-sep"></div>
+              <button class="tool-btn" id="docZoomOut" title="缩小"><span data-icon="zoom-out"></span></button>
+              <button class="tool-btn" id="docFit" title="适应宽度"><span data-icon="scan"></span></button>
+              <button class="tool-btn" id="docZoomIn" title="放大"><span data-icon="zoom-in"></span></button>
+              <select class="doc-outline" id="docOutline" title="章节" hidden></select>
+              <span class="doc-badge" id="docFormat" hidden></span>
+              <span class="image-name" id="docName"></span>
+            </div>
+            <div class="doc-stage" id="docStage">
+              <div class="pdf-pages" id="pdfPages" hidden></div>
+              <article class="doc-sheet" id="docSheet" hidden></article>
+              <div class="sheet-view" id="sheetView" hidden>
+                <div class="sheet-note" id="sheetNote" hidden></div>
+                <div class="sheet-tabs" id="sheetTabs" hidden></div>
+                <div class="sheet-body" id="sheetBody">
+                  <table class="sheet-grid" id="sheetGrid"></table>
+                </div>
+              </div>
+              <div class="deck-view" id="deckView" hidden>
+                <aside class="deck-rail" id="deckRail"></aside>
+                <div class="deck-main">
+                  <div class="sheet-note" id="deckNote" hidden></div>
+                  <article class="deck-slide" id="deckSlide"></article>
+                </div>
+              </div>
+              <div class="image-empty" id="docEmpty" hidden>
+                <span data-icon="book-open"></span>
+                <p class="image-empty-text"></p>
+              </div>
+            </div>
+          </section>
         </div>
       </main>
     </div>

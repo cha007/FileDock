@@ -2,9 +2,14 @@
 
 mod api;
 mod assets;
+mod deck;
+mod doc;
+mod epub;
 mod error;
 mod fsutil;
 mod index;
+mod pack;
+mod sheet;
 mod window;
 
 use std::sync::Arc;

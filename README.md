@@ -5,6 +5,7 @@
 - 多标签文本 / 代码编辑器，语法高亮、查找替换、编码与换行符处理
 - Markdown 实时预览、JSON 格式化与高亮视图，覆盖常见的文本 / 配置文件格式
 - 图片查看：支持 PNG / JPEG / GIF / WebP / SVG 等，← / → 在同目录图片间切换，可缩放与平移
+- 文档预览：PDF 逐页渲染（翻页、缩放、适应宽度），Word（.docx / .docm）按标题、正文、列表、表格与图片阅读，旧版 .doc 提取文字；Excel / CSV 表格视图（多工作表、合并单元格、数字与日期格式），PowerPoint 大纲与表格，EPUB 分章阅读
 - 文件并排 / 行内差异对比，行级 + 词级高亮
 - 文件夹递归对比，左右两栏按路径对齐，支持过滤、单文件与批量同步
 - **Everything 式快速查找文件**：后台建立文件名索引，跨文件夹、跨磁盘即时搜索
@@ -111,6 +112,32 @@ $env:FILEDOCK_INDEX_MAX = "1000000"
 - `←` / `→` 或工具栏箭头切换同目录下的上一张 / 下一张，标签页名称与路径同步更新
 - 滚轮或 `+` / `-` 缩放，`0` 恢复适应窗口；缩放后可按住拖动平移，双击切换原始大小
 
+## 文档预览
+
+PDF、Word、表格、幻灯片与 EPUB 以只读方式打开，和图片一样占用一个标签页，支持拖入、最近文件与会话恢复。
+
+- **PDF**：使用打包进程序的 pdf.js 离线渲染，逐页绘制。工具栏可上一页 / 下一页、缩小 / 适应宽度 / 放大，
+  `Ctrl + 滚轮` 缩放，`PageUp` / `PageDown` 翻页，`0` 适应宽度；状态栏显示当前页 / 总页数
+- **Word（.docx / .docm / .doc）**：解析正文结构，按标题层级、加粗 / 斜体 / 下划线、项目列表、表格与图片渲染，
+  正文可直接选中复制
+- **旧版 .doc（Word 97-2003）**：提取段落文字（含中文），表格、图片与分栏不保留，页面顶部会给出提示；
+  需要完整排版时请另存为 .docx
+- **Excel（.xlsx / .xlsm）**：按工作表显示网格，带 A/B/C 列标与行号；识别合并单元格、加粗、居中对齐，
+  数字右对齐，日期、时间、百分比按 Excel 格式显示。多工作表用底部标签切换；超过 280 行时按可视窗口分段渲染，
+  大表滚动不卡顿。公式取文件里的缓存值，不重新计算；图表、条件格式与冻结窗格不还原
+- **CSV / TSV**：同样以表格视图打开，自动识别分隔符（逗号 / 制表符 / 分号）、引号转义与 UTF-8 / UTF-16 / GBK 编码；
+  右侧对齐纯数字。标签页右键可「以文本方式打开」回到编辑器。宽度与行数较大时只渲染可视行
+- **PowerPoint（.pptx / .pptm）**：左侧为页面缩略列表，右侧按 16:9 白卡还原标题、要点层级（含二级缩进）、
+  加粗 / 斜体 / 下划线、表格与图片；`PageUp` / `PageDown` 或工具栏箭头翻页。仅还原内容大纲，不复刻主题、版式与动画
+- **EPUB**：按书脊顺序分章阅读，顶部显示书名与作者，工具栏下拉框可直接跳章；还原标题、段落、列表、引用、
+  代码块、行内加粗 / 斜体 / 下划线 / 删除线 / 链接、表格与插图。不应用书内 CSS，也不做分页与注音
+- 单个文档上限 **64MB**；内容只在本机解析，不上传
+
+为避免大文件拖垮界面，解析时有硬性上限：表格最多 12 个工作表、5000 行 × 200 列（合计 6 万个单元格），
+幻灯片最多 200 页，EPUB 最多 300 章；超出部分会截断并在视图顶部提示。
+
+PDF 渲染资源位于 `public/vendor/pdfjs/`（含中日韩字符映射），随可执行文件内嵌，首次运行不需要联网。
+
 ## 文件与文件夹对比
 
 - 文件对比：并排或行内视图，逐行 / 逐词差异
@@ -139,6 +166,7 @@ $env:FILEDOCK_INDEX_MAX = "1000000"
 | 全部展开 | Alt + Shift + 0 |
 | 上一张 / 下一张图片 | ← / →（图片标签页） |
 | 图片缩小 / 放大 / 适应窗口 | - / + / 0（图片标签页） |
+| 文档翻页 / 缩放 | PageUp / PageDown，- / + / 0（PDF、幻灯片、EPUB） |
 | 设置 / 快捷键帮助 | Ctrl + , / F1 |
 
 ## 安全说明
@@ -161,7 +189,12 @@ Cargo.toml                Rust 依赖与 release 体积配置
 build.rs                  声明监听 public/ 与 demo/，前端改动触发重新内嵌
 tauri.conf.json           NSIS / WebView2 / 图标配置
 src/main.rs               Tauri 启动、单实例、本地服务线程
-src/api.rs                axum 路由、18 个 /api 接口、静态资源与令牌校验
+src/api.rs                axum 路由、19 个 /api 接口、静态资源与令牌校验
+src/doc.rs                Word 文档解析：docx（OOXML zip）与 doc（Word 97 二进制）
+src/pack.rs               共用工具：zip 读取、关系表、相对路径解析、base64、XML 属性
+src/sheet.rs              Excel（xlsx）与 CSV / TSV 表格解析
+src/deck.rs               PowerPoint（pptx）大纲、表格与图片解析
+src/epub.rs               EPUB：container / OPF / spine 与 XHTML 转内容块
 src/fsutil.rs             路径解析、编码读写、遍历、搜索、替换、目录 diff
 src/index.rs              Everything 式文件名索引（后台构建 + gzip 缓存）
 src/window.rs             无边框窗口、窗口状态、关闭确认、原生拖放事件
@@ -179,6 +212,7 @@ public/
   js/bridge.js            桌面窗口 / 拖放桥（仅桌面版生效）
   js/editor.js            CodeMirror 封装、语法与折叠配置
   js/image.js             图片查看器：加载、缩放、同目录切换
+  js/document.js          文档查看器：PDF / Word / 表格 / 幻灯片 / EPUB
   js/compare.js           文件 / 文件夹对比视图
   js/explorer.js          资源树与文件操作
   js/diff.js              行级 / 词级 diff
@@ -188,6 +222,7 @@ public/
   vendor/codemirror/      CodeMirror 5
 demo/left, demo/right      示例对比项目
 scripts/                  资源下载 / 图标生成脚本
+scripts/fetch-pdfjs.mjs   下载 pdf.js 渲染资源
 ```
 
 ## 开发
@@ -197,6 +232,7 @@ npm run desktop      # Tauri 桌面模式（Rust + WebView2）
 npm run dist         # 生成 Windows 安装包（产物在 dist/）
 npm run check        # cargo check，快速检查 Rust 代码
 npm run vendor       # 重新下载 CodeMirror 资源
+npm run pdfjs        # 重新下载 pdf.js 渲染资源
 npm run icons        # 生成 Lucide 图标模块
 npm run app-icon     # 重新生成 build/icon.png
 ```

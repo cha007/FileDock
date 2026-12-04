@@ -72,6 +72,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/fs/stat", get(api_stat))
         .route("/api/fs/read", get(api_read))
         .route("/api/fs/raw", get(api_raw))
+        .route("/api/doc", get(api_doc))
         .route("/api/fs/files", get(api_files))
         .route("/api/fs/write", post(api_write))
         .route("/api/fs/mkdir", post(api_mkdir))
@@ -305,8 +306,9 @@ async fn api_read(
     Ok(Json(serde_json::to_value(data)?))
 }
 
-/// Serve the raw bytes of an image so the webview can display it in an <img>.
-/// The token guard still applies: callers must send `x-app-token` (see api.js).
+/// Serve the raw bytes of an image or PDF so the webview can display it in an
+/// `<img>` / hand it to pdf.js. The token guard still applies: callers must
+/// send `x-app-token` (see api.js).
 async fn api_raw(
     State(state): State<Arc<AppState>>,
     Query(q): Query<HashMap<String, String>>,
@@ -315,9 +317,9 @@ async fn api_raw(
         Ok(path) => path,
         Err(err) => return err.into_response(),
     };
-    let mime = match image_mime(&file) {
+    let mime = match raw_mime(&file) {
         Some(mime) => mime,
-        None => return ApiError::new(415, "不支持的图片格式").into_response(),
+        None => return ApiError::new(415, "不支持预览该格式").into_response(),
     };
     let file_clone = file.clone();
     let bytes = match blocking(move || {
@@ -326,7 +328,7 @@ async fn api_raw(
             return Err(ApiError::bad_request("这是一个文件夹"));
         }
         if meta.len() > 128 * 1024 * 1024 {
-            return Err(ApiError::new(413, "图片超过 128MB，无法预览"));
+            return Err(ApiError::new(413, "文件超过 128MB，无法预览"));
         }
         Ok(std::fs::read(&file_clone)?)
     })
@@ -346,7 +348,7 @@ async fn api_raw(
     response
 }
 
-fn image_mime(path: &std::path::Path) -> Option<&'static str> {
+fn raw_mime(path: &std::path::Path) -> Option<&'static str> {
     let ext = path
         .extension()
         .and_then(|value| value.to_str())
@@ -362,8 +364,33 @@ fn image_mime(path: &std::path::Path) -> Option<&'static str> {
         "ico" => "image/x-icon",
         "avif" => "image/avif",
         "tif" | "tiff" => "image/tiff",
+        "pdf" => "application/pdf",
         _ => return None,
     })
+}
+
+/// Structured, read-only preview for documents and books.
+async fn api_doc(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult<Json<Value>> {
+    let file = fsutil::resolve_path(path_arg(&q), state.allowed_root.as_deref())?;
+    let data = blocking(move || {
+        let ext = file
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        match ext.as_str() {
+            "doc" | "docx" | "docm" => crate::doc::open(&file),
+            "xlsx" | "xlsm" | "csv" | "tsv" => crate::sheet::open(&file),
+            "pptx" | "pptm" => crate::deck::open(&file),
+            "epub" => crate::epub::open(&file),
+            _ => Err(ApiError::new(415, "不支持的文档格式")),
+        }
+    })
+    .await?;
+    Ok(Json(data))
 }
 
 async fn api_files(

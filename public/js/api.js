@@ -36,9 +36,9 @@ const qs = (params) => {
   return sp.toString();
 };
 
-// Images are fetched as bytes (the authenticated request() helper above is
-// JSON-only). The blob is turned into an object URL by the image viewer.
-async function imageBlob(path) {
+// Images and PDFs are fetched as bytes (the authenticated request() helper
+// above is JSON-only). Images become object URLs; PDFs go to pdf.js.
+async function rawBlob(path) {
   let res;
   try {
     res = await fetch('/api/fs/raw?' + qs({ path }), {
@@ -50,7 +50,7 @@ async function imageBlob(path) {
   if (!res.ok) {
     let data = null;
     try { data = await res.json(); } catch { /* non-JSON error */ }
-    const err = new Error((data && (data.error || data.message)) || `读取图片失败 (${res.status})`);
+    const err = new Error((data && (data.error || data.message)) || `读取文件失败 (${res.status})`);
     err.status = res.status;
     err.code = data && data.code;
     throw err;
@@ -64,7 +64,9 @@ export const api = {
   list: (path) => request('GET', '/api/fs/list?' + qs({ path })),
   stat: (path) => request('GET', '/api/fs/stat?' + qs({ path })),
   read: (path) => request('GET', '/api/fs/read?' + qs({ path })),
-  imageBlob: (path) => imageBlob(path),
+  imageBlob: (path) => rawBlob(path),
+  rawBlob: (path) => rawBlob(path),
+  doc: (path) => request('GET', '/api/doc?' + qs({ path })),
   files: (path, opts = {}) => request('GET', '/api/fs/files?' + qs({ path, max: opts.max, include: opts.include, exclude: opts.exclude })),
   write: (path, content, encoding = 'utf8', eol = 'LF') =>
     request('POST', '/api/fs/write', { path, content, encoding, eol }),

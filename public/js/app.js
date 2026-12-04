@@ -3,6 +3,7 @@ import { FileDockEditor, languageFor, duplicateLines, deleteLines } from './edit
 import { FindBar } from './findbar.js';
 import { previewKind, renderPreview } from './preview.js';
 import { ImageViewer, isImagePath } from './image.js';
+import { DocumentViewer, isDocumentPath, documentLabel } from './document.js';
 import { CompareView, DEFAULT_COMPARE_OPTIONS, DEFAULT_FOLDER_STATE } from './compare.js';
 import { Explorer } from './explorer.js';
 import {
@@ -114,6 +115,7 @@ let findBar = null;
 let explorer = null;
 let compareView = null;
 let imageViewer = null;
+let docViewer = null;
 let tabSeq = 0;
 let wizardSeq = 1;
 let openMenuEl = null;
@@ -130,6 +132,7 @@ async function init() {
   initEditor();
   initFindBar();
   initImage();
+  initDocument();
   initCompare();
   initExplorer();
   initMenus();
@@ -168,6 +171,7 @@ function cacheDom() {
   dom.editorPane = $('editorPane');
   dom.comparePane = $('comparePane');
   dom.imagePane = $('imagePane');
+  dom.docPane = $('docPane');
   dom.previewHost = $('previewHost');
   dom.previewResizer = $('previewResizer');
   dom.sidebar = $('sidebar');
@@ -324,6 +328,9 @@ const persistSession = debounce(() => {
         // In-memory dropped images have no path and cannot be restored.
         return tab.path ? { kind: 'image', path: tab.path } : null;
       }
+      if (tab.kind === 'doc') {
+        return tab.path ? { kind: 'doc', path: tab.path } : null;
+      }
       return {
         kind: 'compare',
         compare: {
@@ -382,6 +389,13 @@ async function restoreSession() {
         } catch {
           missing++;
         }
+      } else if (item.kind === 'doc' && item.path) {
+        try {
+          await api.stat(item.path);
+          addDocTab(item.path, { activate: false });
+        } catch {
+          missing++;
+        }
       } else if (item.kind === 'compare' && item.compare) {
         addCompareTab(item.compare, { activate: false, persist: false });
       }
@@ -422,6 +436,15 @@ function initImage() {
       updateStatus();
       updateWindowTitle();
       persistSession();
+    },
+  });
+}
+
+function initDocument() {
+  docViewer = new DocumentViewer({
+    onChange: () => {
+      const tab = activeTab();
+      if (tab && tab.kind === 'doc') updateStatus();
     },
   });
 }
@@ -547,6 +570,26 @@ function addImageTab(path, { activate = true, blob = null, name = null } = {}) {
   return tab;
 }
 
+function addDocTab(path, { activate = true } = {}) {
+  const tab = {
+    id: nextTabId(),
+    kind: 'doc',
+    path,
+    name: baseName(path),
+    size: 0,
+    mtime: 0,
+  };
+  state.tabs.push(tab);
+  api.stat(path).then((info) => {
+    tab.size = info.size || 0;
+    tab.mtime = info.mtime || 0;
+    if (tab.id === state.activeId) updateStatus();
+  }).catch(() => { /* the viewer reports its own load error */ });
+  if (activate) activateTab(tab.id);
+  else renderTabs();
+  return tab;
+}
+
 function onDocChange(tab) {
   if (suppressDocEvents) return;
   updateTabVisual(tab);
@@ -597,6 +640,12 @@ async function openFile(path, { line = 0, ch = 1, length = 0, reveal = true } = 
     if (existing.kind === 'editor' && line) focusPosition(existing, line, ch, length);
     return existing;
   }
+  if (isDocumentPath(path)) {
+    const tab = addDocTab(path, { activate: true });
+    addRecentFile(path);
+    if (state.root && reveal) explorer.reveal(path).catch(() => {});
+    return tab;
+  }
   if (isImagePath(path)) {
     const tab = addImageTab(path, { activate: true });
     addRecentFile(path);
@@ -638,10 +687,17 @@ function focusPosition(tab, line, ch, length = 0) {
   editor.focus();
 }
 
+function paneFor(tab) {
+  if (tab.kind === 'editor') return 'editor';
+  if (tab.kind === 'image') return 'image';
+  if (tab.kind === 'doc') return 'doc';
+  return 'compare';
+}
+
 function activateTab(id, { focus = true } = {}) {
   const tab = state.tabs.find((t) => t.id === id);
   if (!tab) return;
-  const pane = tab.kind === 'editor' ? 'editor' : (tab.kind === 'image' ? 'image' : 'compare');
+  const pane = paneFor(tab);
   if (state.activeId === id && state.activePane === pane) {
     if (pane === 'editor' && focus) editor.focus();
     return;
@@ -659,6 +715,10 @@ function activateTab(id, { focus = true } = {}) {
     showPane('image');
     applyPreview(null);
     imageViewer.show(tab);
+  } else if (tab.kind === 'doc') {
+    showPane('doc');
+    applyPreview(null);
+    docViewer.show(tab);
   } else {
     showPane('compare');
     applyPreview(null);
@@ -684,8 +744,10 @@ function showPane(which) {
   dom.editorPane.hidden = which !== 'editor';
   dom.comparePane.hidden = which !== 'compare';
   if (dom.imagePane) dom.imagePane.hidden = which !== 'image';
+  if (dom.docPane) dom.docPane.hidden = which !== 'doc';
   if (which === 'editor') requestAnimationFrame(() => editor.refresh());
   if (which === 'image' && imageViewer) requestAnimationFrame(() => imageViewer.applyView());
+  if (which === 'doc' && docViewer) requestAnimationFrame(() => docViewer.applyView());
 }
 
 function showWelcome() {
@@ -818,6 +880,7 @@ async function closeTab(id, { force = false } = {}) {
   autoSaveTimers.delete(id);
   if (tab.kind === 'compare') compareView.dispose(tab);
   else if (tab.kind === 'image') imageViewer.dispose(tab);
+  else if (tab.kind === 'doc') docViewer.dispose(tab);
   else tab.doc.cm = null;
 
   if (wasActive) {
@@ -1075,6 +1138,12 @@ async function handleRenamed(from, to) {
         tab.lang = languageFor(next);
         if (tab.id === state.activeId) editor.setOption('mode', tab.lang.cmMode);
       }
+    } else if (tab.kind === 'image' || tab.kind === 'doc') {
+      const next = mapPath(tab.path);
+      if (next !== tab.path) {
+        tab.path = next;
+        tab.name = baseName(next);
+      }
     } else if (tab.kind === 'compare') {
       tab.compare.left = mapPath(tab.compare.left);
       tab.compare.right = mapPath(tab.compare.right);
@@ -1095,7 +1164,7 @@ async function handleRenamed(from, to) {
 
 async function handleDeleted(path) {
   for (const tab of [...state.tabs]) {
-    const hit = tab.kind === 'editor'
+    const hit = (tab.kind === 'editor' || tab.kind === 'image' || tab.kind === 'doc')
       ? insidePath(tab.path, path)
       : insidePath(tab.compare.left, path) || insidePath(tab.compare.right, path);
     if (hit) await closeTab(tab.id, { force: true });
@@ -1125,9 +1194,11 @@ function renderTabs() {
     const isCompare = tab.kind === 'compare';
     const iconName = tab.kind === 'image'
       ? 'file-image'
-      : (isCompare
-        ? (tab.compare.mode === 'folders' ? 'folder-tree' : 'git-compare')
-        : iconForTab(tab.path, tab.name));
+      : (tab.kind === 'doc'
+        ? docIconName(tab.path)
+        : (isCompare
+          ? (tab.compare.mode === 'folders' ? 'folder-tree' : 'git-compare')
+          : iconForTab(tab.path, tab.name)));
     const el = h('div', {
       class: `tab${isActive ? ' active' : ''}${dirty ? ' dirty' : ''}${isCompare ? ' compare-tab' : ''}`,
       dataset: { id: tab.id },
@@ -1165,6 +1236,25 @@ function iconForTab(path, name) {
   return 'file';
 }
 
+/** Tab / breadcrumb icon for a document tab. */
+function docIconName(path) {
+  const name = String(path || '').toLowerCase();
+  if (/\.(xlsx|xlsm|csv|tsv)$/.test(name)) return 'list';
+  if (/\.(pptx|pptm)$/.test(name)) return 'monitor';
+  if (/\.epub$/.test(name)) return 'book-open';
+  return 'file-text';
+}
+
+/** Open a CSV/TSV tab in the text editor instead of the table view. */
+async function openAsText(path) {
+  try {
+    const data = await api.read(path);
+    addEditorTab(path, data, { activate: true });
+  } catch (err) {
+    toast(`打开失败：${err.message}`, 'error', 4000);
+  }
+}
+
 function showTabMenu(e, tab) {
   e.preventDefault();
   activateTab(tab.id);
@@ -1183,10 +1273,14 @@ function showTabMenu(e, tab) {
       items.push({ label: '复制路径', icon: 'copy', action: () => copyText(tab.path) });
       items.push({ label: '在资源管理器中显示', icon: 'folder-open', action: () => api.reveal(tab.path).catch((err) => toast(err.message, 'error')) });
     }
-  } else if (tab.kind === 'image') {
+  } else if (tab.kind === 'image' || tab.kind === 'doc') {
     if (tab.path) {
       items.push({ label: '复制路径', icon: 'copy', action: () => copyText(tab.path) });
       items.push({ label: '在资源管理器中显示', icon: 'folder-open', action: () => api.reveal(tab.path).catch((err) => toast(err.message, 'error')) });
+      if (tab.kind === 'doc' && /\.(csv|tsv)$/i.test(tab.path)) {
+        items.push({ separator: true });
+        items.push({ label: '以文本方式打开', icon: 'file-text', action: () => openAsText(tab.path) });
+      }
     }
   } else {
     items.push({ label: '重新比较', icon: 'refresh-cw', action: () => compareView.reload(tab) });
@@ -1218,6 +1312,13 @@ function updateBreadcrumb() {
     }
   } else if (tab.kind === 'image') {
     el.appendChild(h('span', { class: 'crumb-icon' }, icon('file-image')));
+    if (tab.path) {
+      el.appendChild(h('span', { class: 'crumb-dir', title: tab.path, text: dirName(tab.path) }));
+      el.appendChild(h('span', { class: 'crumb-sep', text: '›' }));
+    }
+    el.appendChild(h('span', { class: 'crumb-file', text: tab.name || baseName(tab.path) }));
+  } else if (tab.kind === 'doc') {
+    el.appendChild(h('span', { class: 'crumb-icon' }, icon(docIconName(tab.path))));
     if (tab.path) {
       el.appendChild(h('span', { class: 'crumb-dir', title: tab.path, text: dirName(tab.path) }));
       el.appendChild(h('span', { class: 'crumb-sep', text: '›' }));
@@ -1306,6 +1407,38 @@ function updateStatus() {
     dom.statLang.textContent = '图片预览';
     dom.statSize.textContent = tab.size ? formatBytes(tab.size) : '';
     dom.statSize.title = '文件大小';
+    dom.statusPath.textContent = tab.path || tab.name;
+    dom.statusPath.title = tab.path || '';
+  } else if (tab.kind === 'doc') {
+    toggle(dom.statCursor, false);
+    toggle(dom.statSel, false);
+    toggle(dom.statIndent, false);
+    toggle(dom.statEncoding, false);
+    toggle(dom.statEol, false);
+    toggle(dom.statLang, true);
+    toggle(dom.statSize, true);
+    const info = docViewer && docViewer.info ? docViewer.info() : null;
+    const mode = info?.mode || (/\.pdf$/i.test(tab.path || tab.name || '') ? 'pdf' : 'word');
+    dom.statLang.textContent = documentLabel(tab.path || tab.name || '');
+    let detail = '';
+    let detailTitle = '文件大小';
+    if (mode === 'pdf' && info && info.pageCount) {
+      detail = `${info.page} / ${info.pageCount} 页`;
+      detailTitle = '当前页 / 总页数';
+    } else if (mode === 'deck' && info) {
+      detail = `${info.slide} / ${info.slides} 页`;
+      detailTitle = '当前页 / 总页数';
+    } else if (mode === 'book' && info) {
+      detail = `${info.chapter} / ${info.chapters} 章`;
+      detailTitle = '当前章 / 总章数';
+    } else if (mode === 'sheet' && info) {
+      detail = `${info.rows} 行 × ${info.cols} 列`;
+      detailTitle = info.sheets > 1 ? `共 ${info.sheets} 个工作表` : '行列数';
+    } else if (tab.size) {
+      detail = formatBytes(tab.size);
+    }
+    dom.statSize.textContent = detail;
+    dom.statSize.title = detailTitle;
     dom.statusPath.textContent = tab.path || tab.name;
     dom.statusPath.title = tab.path || '';
   } else {
@@ -3053,7 +3186,7 @@ function initDragAndDrop() {
     h('div', { class: 'drop-card' },
       h('div', { class: 'drop-icon' }, icon('folder-open')),
       h('strong', {}, '松开以打开'),
-      h('span', {}, '文本与图片会直接打开，文件夹会载入资源管理器')
+      h('span', {}, '文本、图片、PDF、Word、表格、幻灯片与 EPUB 会直接打开，文件夹会载入资源管理器')
     )
   );
   document.body.appendChild(overlay);
@@ -3185,6 +3318,12 @@ function initGlobalShortcuts() {
       if (e.key === '+' || e.key === '=') { e.preventDefault(); imageViewer?.zoom(1.25); return; }
       if (e.key === '-') { e.preventDefault(); imageViewer?.zoom(0.8); return; }
       if (e.key === '0') { e.preventDefault(); imageViewer?.fit(); return; }
+    }
+
+    if (pane === 'doc' && !typing && !mod) {
+      if (e.key === 'PageDown') { e.preventDefault(); docViewer?.step(1); return; }
+      if (e.key === 'PageUp') { e.preventDefault(); docViewer?.step(-1); return; }
+      if (e.key === '0') { e.preventDefault(); docViewer?.fitWidth(); return; }
     }
 
     if (e.key === 'F1') { e.preventDefault(); openShortcuts(); return; }
