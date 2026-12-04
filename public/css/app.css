@@ -1058,6 +1058,44 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
   letter-spacing: 0.08em;
 }
 .deck-note-block p { margin: 0; white-space: pre-wrap; }
+.deck-canvas-wrap {
+  position: relative;
+  overflow: hidden;
+  border-radius: 6px;
+  background: #fff;
+}
+.deck-canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: top left;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+.deck-shape {
+  position: absolute;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+.deck-canvas-text,
+.deck-canvas-title {
+  margin: 0;
+  color: #1f2933;
+  line-height: 1.25;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+.deck-canvas-title {
+  font-weight: 600;
+  line-height: 1.15;
+}
+.deck-canvas-bullet { position: relative; padding-left: 1.1em; }
+.deck-canvas-bullet::before {
+  content: '•';
+  position: absolute;
+  left: 0.25em;
+  color: inherit;
+}
 
 /* epub */
 .book-sheet {

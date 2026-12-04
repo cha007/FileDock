@@ -97,6 +97,8 @@ export class DocumentViewer {
     this.deckRail = document.getElementById('deckRail');
     this.deckSlide = document.getElementById('deckSlide');
     this.deckNote = document.getElementById('deckNote');
+    this.deckCanvas = null;
+    window.addEventListener('resize', () => this.layoutDeckCanvas());
 
     this.tab = null;
     this.seq = 0;
@@ -821,13 +823,20 @@ export class DocumentViewer {
     this.setBadge('PPTX');
     this.setZoomEnabled(false);
     this.renderDeckRail();
+    this.deckWarnings = Array.isArray(data.warnings) ? data.warnings : [];
     this.showSlide(1, { scrollTop: false });
-    if (this.deckNote) {
-      const notes = Array.isArray(data.warnings) ? data.warnings : [];
-      this.deckNote.textContent = notes.join('；');
-      this.deckNote.hidden = !notes.length;
-    }
+    this.syncDeckNote();
     this.onChange?.();
+  }
+
+  syncDeckNote() {
+    if (!this.deckNote) return;
+    const slide = this.slides[this.slide - 1];
+    const notes = slide && typeof slide.notes === 'string' ? slide.notes.trim() : '';
+    const parts = [...(this.deckWarnings || [])];
+    if (notes) parts.push(notes.startsWith('备注') ? notes : `备注：${notes}`);
+    this.deckNote.textContent = parts.join('；');
+    this.deckNote.hidden = !parts.length;
   }
 
   renderDeckRail() {
@@ -858,19 +867,32 @@ export class DocumentViewer {
     const slide = this.slides[index - 1];
     if (!this.deckSlide) return;
     this.deckSlide.replaceChildren();
-    const header = document.createElement('header');
-    header.className = 'deck-head';
-    const num = document.createElement('span');
-    num.className = 'deck-num';
-    num.textContent = String(index);
-    const title = document.createElement('h2');
-    title.className = 'deck-title';
-    title.textContent = slide.title || '';
-    header.append(num, title);
-    this.deckSlide.append(header);
-    this.renderBlocks(this.deckSlide, Array.isArray(slide.blocks) ? slide.blocks : []);
+    const blocks = Array.isArray(slide.blocks) ? slide.blocks : [];
+    const laidOut = Number(slide.w) > 0 && Number(slide.h) > 0
+      && blocks.length > 0
+      && blocks.every((block) => Number.isFinite(Number(block.x)) && Number.isFinite(Number(block.y)));
+    if (laidOut) {
+      this.deckSlide.style.padding = '0';
+      this.deckSlide.style.aspectRatio = `${Number(slide.w)} / ${Number(slide.h)}`;
+      this.deckSlide.append(this.buildSlideCanvas(slide, blocks));
+    } else {
+      this.deckSlide.style.padding = '';
+      this.deckSlide.style.aspectRatio = '';
+      this.deckCanvas = null;
+      const header = document.createElement('header');
+      header.className = 'deck-head';
+      const num = document.createElement('span');
+      num.className = 'deck-num';
+      num.textContent = String(index);
+      const title = document.createElement('h2');
+      title.className = 'deck-title';
+      title.textContent = slide.title || '';
+      header.append(num, title);
+      this.deckSlide.append(header);
+      this.renderBlocks(this.deckSlide, blocks.filter((block) => block.role !== 'title'));
+    }
     const notes = typeof slide.notes === 'string' ? slide.notes.trim() : '';
-    if (notes) {
+    if (notes && !laidOut) {
       const aside = document.createElement('aside');
       aside.className = 'deck-note-block';
       const label = document.createElement('span');
@@ -881,6 +903,7 @@ export class DocumentViewer {
       aside.append(label, body);
       this.deckSlide.append(aside);
     }
+    this.syncDeckNote();
     if (scrollTop) this.deckSlide.parentElement?.scrollTo(0, 0);
     for (const button of this.deckRail?.children || []) {
       button.classList.toggle('active', Number(button.dataset.index) === index);
@@ -976,6 +999,76 @@ export class DocumentViewer {
     host.append(note);
   }
 
+  buildSlideCanvas(slide, blocks) {
+    const wrap = document.createElement('div');
+    wrap.className = 'deck-canvas-wrap';
+    const canvas = document.createElement('div');
+    canvas.className = 'deck-canvas';
+    canvas.style.width = Number(slide.w) + 'px';
+    canvas.style.height = Number(slide.h) + 'px';
+    canvas.style.background = typeof slide.bg === 'string' && slide.bg ? slide.bg : '#fff';
+    for (let i = 0; i < blocks.length;) {
+      const first = blocks[i];
+      const group = [first];
+      let next = i + 1;
+      while (first.s !== undefined && next < blocks.length && blocks[next].s === first.s) {
+        group.push(blocks[next]);
+        next++;
+      }
+      const shape = document.createElement('div');
+      shape.className = 'deck-shape';
+      shape.style.left = Number(first.x) + 'px';
+      shape.style.top = Number(first.y) + 'px';
+      shape.style.width = Math.max(0, Number(first.w) || 0) + 'px';
+      shape.style.height = Math.max(0, Number(first.h) || 0) + 'px';
+      if (typeof first.fill === 'string' && first.fill) shape.style.background = first.fill;
+      for (const block of group) {
+        if (block.t === 'img') {
+          const img = document.createElement('img');
+          img.src = block.src;
+          img.loading = 'lazy';
+          img.style.width = '100%';
+          img.style.height = '100%';
+          img.style.objectFit = 'contain';
+          shape.append(img);
+        } else if (block.t === 'table') {
+          const table = this.renderTable(block);
+          table.style.width = '100%';
+          shape.append(table);
+        } else {
+          const para = document.createElement('p');
+          para.className = block.role === 'title' ? 'deck-canvas-title' : 'deck-canvas-text';
+          const level = Number(block.level) || 0;
+          if (block.t === 'li') para.classList.add('deck-canvas-bullet');
+          if (level > 0) para.style.marginLeft = level * 1.4 + 'em';
+          const align = { ctr: 'center', r: 'right', just: 'justify' }[block.align];
+          if (align) para.style.textAlign = align;
+          this.renderRuns(para, block.runs, block.role === 'title' ? 40 : 18);
+          shape.append(para);
+        }
+      }
+      canvas.append(shape);
+      i = next;
+    }
+    wrap.append(canvas);
+    this.deckCanvas = { wrap, canvas, width: Number(slide.w), height: Number(slide.h) };
+    requestAnimationFrame(() => this.layoutDeckCanvas());
+    return wrap;
+  }
+
+  layoutDeckCanvas() {
+    const state = this.deckCanvas;
+    if (!state || !state.canvas.isConnected) return;
+    const availableW = this.deckSlide.clientWidth;
+    const availableH = this.deckSlide.clientHeight;
+    if (!availableW) return;
+    const k = Math.min(availableW / state.width, availableH > 0 ? availableH / state.height : Infinity);
+    state.canvas.style.transform = `scale(${k})`;
+    state.wrap.style.width = state.width * k + 'px';
+    state.wrap.style.height = state.height * k + 'px';
+    state.wrap.style.margin = '0 auto';
+  }
+
   applyBookClass(node, block) {
     if (this.mode !== 'book' || typeof block.cls !== 'string') return;
     const tokens = block.cls.split(/\s+/).filter((token) => /^[A-Za-z][\w-]{0,40}$/.test(token));
@@ -1036,11 +1129,14 @@ export class DocumentViewer {
     }
   }
 
-  renderRuns(host, runs) {
+  renderRuns(host, runs, basePt = 0) {
     for (const run of Array.isArray(runs) ? runs : []) {
       if (!run || typeof run.text !== 'string' || !run.text) continue;
       let node = document.createElement('span');
       node.textContent = run.text;
+      if (run.color) node.style.color = run.color;
+      const size = Number(run.sz) || basePt;
+      if (size) node.style.fontSize = size * 4 / 3 + 'px';
       if (run.rt) {
         const ruby = document.createElement('ruby');
         ruby.append(run.text);

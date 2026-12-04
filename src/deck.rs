@@ -61,6 +61,11 @@ fn read_pptx(data: &[u8]) -> ApiResult<Value> {
         slides.truncate(MAX_SLIDES);
     }
 
+    let (slide_w, slide_h) = slide_size(&presentation);
+    let theme = zip
+        .entry("ppt/theme/theme1.xml")
+        .map(|bytes| theme_colors(&bytes))
+        .unwrap_or_default();
     let mut image_budget = 0usize;
     let mut out = Vec::new();
     for (index, entry) in slides.iter().enumerate() {
@@ -73,7 +78,16 @@ fn read_pptx(data: &[u8]) -> ApiResult<Value> {
             .entry(&rel_entry)
             .map(|bytes| pack::relationships(&bytes))
             .unwrap_or_default();
-        let mut parser = SlideParser::new(&zip, &slide_rels, "ppt/slides", &mut image_budget);
+        let (layout, master) = resolve_placeholders(&zip, &slide_rels);
+        let mut parser = SlideParser::new(
+            &zip,
+            &slide_rels,
+            "ppt/slides",
+            &mut image_budget,
+            &theme,
+            &layout,
+            &master,
+        );
         parser.run(&String::from_utf8_lossy(&bytes));
         let notes = notes_text(&zip, &slide_rels);
         out.push(json!({
@@ -81,6 +95,8 @@ fn read_pptx(data: &[u8]) -> ApiResult<Value> {
             "title": parser.title,
             "blocks": parser.blocks,
             "notes": notes,
+            "w": slide_w,
+            "h": slide_h,
         }));
         for warning in parser.warnings {
             if !warnings.contains(&warning) {
@@ -148,9 +164,217 @@ fn notes_text(zip: &Zip, slide_rels: &HashMap<String, String>) -> String {
     out.trim().to_string()
 }
 
-/// `<p:sldIdLst><p:sldId id="256" r:id="rId2"/></p:sldIdLst>`
-fn slide_paths(xml: &[u8], rels: &HashMap<String, String>) -> Vec<String> {
+/// A placeholder carried by a layout or master: type/idx plus its rectangle.
+#[derive(Clone, Default)]
+struct Placeholder {
+    typ: String,
+    idx: Option<u32>,
+    rect: Option<(i64, i64, i64, i64)>,
+}
+
+fn slide_size(xml: &[u8]) -> (f64, f64) {
     let text = String::from_utf8_lossy(xml);
+    let mut reader = Reader::from_str(&text);
+    let mut buf = Vec::new();
+    let mut out = (12192000.0 / EMU_PER_PX, 6858000.0 / EMU_PER_PX);
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) | Ok(Event::Empty(e)) => {
+                if e.local_name().as_ref() == "sldSz" {
+                    let cx = attr(&e, "cx").and_then(|v| v.parse::<f64>().ok());
+                    let cy = attr(&e, "cy").and_then(|v| v.parse::<f64>().ok());
+                    if let (Some(cx), Some(cy)) = (cx, cy) {
+                        if cx > 0.0 && cy > 0.0 {
+                            out = (cx / EMU_PER_PX, cy / EMU_PER_PX);
+                        }
+                    }
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    out
+}
+
+/// Theme scheme colors by name (`dk1`, `lt1`, `accent1`, ...).
+fn theme_colors(xml: &[u8]) -> HashMap<String, String> {
+    let text = String::from_utf8_lossy(xml);
+    let mut reader = Reader::from_str(&text);
+    let mut buf = Vec::new();
+    let mut out: HashMap<String, String> = HashMap::new();
+    let mut slot = String::new();
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) | Ok(Event::Empty(e)) => {
+                let name = e.local_name().as_ref().to_ascii_lowercase();
+                if matches!(
+                    name.as_str(),
+                    "dk1" | "lt1" | "dk2" | "lt2" | "accent1" | "accent2" | "accent3"
+                        | "accent4" | "accent5" | "accent6" | "hlink" | "folhlink"
+                ) {
+                    slot = name.clone();
+                    continue;
+                }
+                if slot.is_empty() {
+                    continue;
+                }
+                if name == "srgbclr" {
+                    if let Some(value) = attr(&e, "val") {
+                        out.insert(slot.clone(), format!("#{}", value));
+                    }
+                } else if name == "sysclr" {
+                    if let Some(value) = attr(&e, "lastClr") {
+                        out.insert(slot.clone(), format!("#{}", value));
+                    }
+                }
+            }
+            Ok(Event::End(e)) => {
+                if e.local_name().as_ref().eq_ignore_ascii_case(&slot) {
+                    slot.clear();
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    out
+}
+
+/// Read the placeholder rectangles of a slide layout and its master so that
+/// placeholders which omit their own `a:xfrm` still land in the right spot.
+fn resolve_placeholders(
+    zip: &Zip,
+    slide_rels: &HashMap<String, String>,
+) -> (Vec<Placeholder>, Vec<Placeholder>) {
+    let layout_path = slide_rels
+        .values()
+        .find(|target| target.contains("slideLayout"))
+        .and_then(|target| resolve_entry("ppt/slides", target));
+    let Some(layout_path) = layout_path else {
+        return (Vec::new(), Vec::new());
+    };
+    let layout = zip
+        .entry(&layout_path)
+        .map(|bytes| placeholder_boxes(&bytes))
+        .unwrap_or_default();
+    let master_path = {
+        let rel_entry = format!(
+            "ppt/slideLayouts/_rels/{}.rels",
+            layout_path.rsplit('/').next().unwrap_or("layout.xml")
+        );
+        zip.entry(&rel_entry)
+            .map(|bytes| pack::relationships(&bytes))
+            .unwrap_or_default()
+            .values()
+            .find(|target| target.contains("slideMaster"))
+            .and_then(|target| resolve_entry("ppt/slideLayouts", target))
+    };
+    let master = master_path
+        .and_then(|path| zip.entry(&path))
+        .map(|bytes| placeholder_boxes(&bytes))
+        .unwrap_or_default();
+    (layout, master)
+}
+
+fn placeholder_boxes(xml: &[u8]) -> Vec<Placeholder> {
+    let text = String::from_utf8_lossy(xml);
+    let mut reader = Reader::from_str(&text);
+    let mut buf = Vec::new();
+    let mut out = Vec::new();
+    let mut in_sp = 0usize;
+    let mut current = Placeholder::default();
+    let mut off = (0i64, 0i64);
+    let mut ext = (0i64, 0i64);
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) | Ok(Event::Empty(e)) => {
+                let name = e.local_name().as_ref().to_string();
+                match name.as_str() {
+                    "sp" => {
+                        in_sp += 1;
+                        if in_sp == 1 {
+                            current = Placeholder::default();
+                            off = (0, 0);
+                            ext = (0, 0);
+                        }
+                    }
+                    "ph" if in_sp == 1 => {
+                        current.typ = attr(&e, "type").unwrap_or_default();
+                        current.idx = attr(&e, "idx").and_then(|v| v.parse::<u32>().ok());
+                    }
+                    "off" if in_sp == 1 => {
+                        off = (
+                            attr(&e, "x").and_then(|v| v.parse().ok()).unwrap_or(0),
+                            attr(&e, "y").and_then(|v| v.parse().ok()).unwrap_or(0),
+                        );
+                    }
+                    "ext" if in_sp == 1 => {
+                        ext = (
+                            attr(&e, "cx").and_then(|v| v.parse().ok()).unwrap_or(0),
+                            attr(&e, "cy").and_then(|v| v.parse().ok()).unwrap_or(0),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            Ok(Event::End(e)) => {
+                if e.local_name().as_ref() == "sp" {
+                    in_sp = in_sp.saturating_sub(1);
+                    if in_sp == 0 {
+                        if ext.0 > 0 && ext.1 > 0 {
+                            current.rect = Some((off.0, off.1, ext.0, ext.1));
+                        }
+                        out.push(current.clone());
+                    }
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    out
+}
+
+fn placeholder_rect(
+    list: &[Placeholder],
+    typ: &str,
+    idx: Option<u32>,
+) -> Option<(i64, i64, i64, i64)> {
+    list.iter()
+        .find(|item| {
+            item.rect.is_some()
+                && idx.is_some()
+                && item.idx == idx
+        })
+        .and_then(|item| item.rect)
+        .or_else(|| {
+            list.iter()
+                .find(|item| {
+                    item.rect.is_some()
+                        && item.idx.is_none()
+                        && !typ.is_empty()
+                        && item.typ == typ
+                })
+                .and_then(|item| item.rect)
+        })
+        .or_else(|| {
+            let title = matches!(typ, "title" | "ctrTitle");
+            list.iter()
+                .find(|item| {
+                    item.rect.is_some()
+                        && ((title && matches!(item.typ.as_str(), "title" | "ctrTitle"))
+                            || (!title && item.typ.is_empty() && item.idx.is_none()))
+                })
+                .and_then(|item| item.rect)
+        })
+}
+
+/// `<p:sldIdLst><p:sldId id="256" r:id="rId2"/></p:sldIdLst>`
+fn slide_paths(xml: &[u8], rels: &HashMap<String, String>) -> Vec<String> {    let text = String::from_utf8_lossy(xml);
     let mut reader = Reader::from_str(&text);
     let mut out = Vec::new();
     let mut buf = Vec::new();
@@ -239,6 +463,21 @@ struct SlideParser<'z, 'a, 'b> {
     blip: Option<String>,
     extent: (u64, u64),
     skip: usize,
+
+    theme: &'b HashMap<String, String>,
+    layout: &'b [Placeholder],
+    master: &'b [Placeholder],
+    ph_idx: Option<u32>,
+    shape_off: (i64, i64),
+    shape_ext: (i64, i64),
+    has_geom: bool,
+    in_frame: bool,
+    in_rpr: bool,
+    run_color: Option<String>,
+    run_size: Option<f64>,
+    para_align: String,
+    shape_fill: Option<String>,
+    shape_id: usize,
 }
 
 impl<'z, 'a, 'b> SlideParser<'z, 'a, 'b> {
@@ -247,6 +486,9 @@ impl<'z, 'a, 'b> SlideParser<'z, 'a, 'b> {
         rels: &'b HashMap<String, String>,
         base: &'b str,
         image_budget: &'b mut usize,
+        theme: &'b HashMap<String, String>,
+        layout: &'b [Placeholder],
+        master: &'b [Placeholder],
     ) -> Self {
         Self {
             zip,
@@ -284,6 +526,20 @@ impl<'z, 'a, 'b> SlideParser<'z, 'a, 'b> {
             blip: None,
             extent: (0, 0),
             skip: 0,
+            theme,
+            layout,
+            master,
+            ph_idx: None,
+            shape_off: (0, 0),
+            shape_ext: (0, 0),
+            has_geom: false,
+            in_frame: false,
+            in_rpr: false,
+            run_color: None,
+            run_size: None,
+            para_align: String::new(),
+            shape_fill: None,
+            shape_id: 0,
         }
     }
 
@@ -340,17 +596,65 @@ impl<'z, 'a, 'b> SlideParser<'z, 'a, 'b> {
                 self.in_sp += 1;
                 if self.in_sp == 1 {
                     self.ph_type.clear();
+                    self.ph_idx = None;
                     self.in_title_shape = false;
                     self.in_body_shape = false;
+                    self.shape_off = (0, 0);
+                    self.shape_ext = (0, 0);
+                    self.has_geom = false;
+                    self.shape_fill = None;
+                    self.shape_id += 1;
+                }
+            }
+            "graphicFrame" => {
+                self.in_frame = true;
+                self.shape_off = (0, 0);
+                self.shape_ext = (0, 0);
+                self.has_geom = false;
+                self.shape_id += 1;
+            }
+            "off" if self.in_sp > 0 || self.in_frame || self.in_pic => {
+                self.shape_off = (
+                    attr(e, "x").and_then(|v| v.parse().ok()).unwrap_or(0),
+                    attr(e, "y").and_then(|v| v.parse().ok()).unwrap_or(0),
+                );
+            }
+            "ext" if (self.in_sp > 0 || self.in_frame) && !self.in_pic => {
+                self.shape_ext = (
+                    attr(e, "cx").and_then(|v| v.parse().ok()).unwrap_or(0),
+                    attr(e, "cy").and_then(|v| v.parse().ok()).unwrap_or(0),
+                );
+                if self.shape_ext.0 > 0 && self.shape_ext.1 > 0 {
+                    self.has_geom = true;
+                }
+            }
+            "rPr" | "defRPr" => {
+                self.in_rpr = true;
+                self.run_size = attr(e, "sz")
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .map(|v| v / 100.0);
+            }
+            "solidFill" => {}
+            "srgbClr" | "schemeClr" => {
+                let color = attr(e, "val").map(|value| self.resolve_color(&value));
+                if let Some(color) = color {
+                    if self.in_rpr {
+                        self.run_color = Some(color);
+                    } else if self.in_sp > 0 && self.shape_fill.is_none() {
+                        self.shape_fill = Some(color);
+                    }
                 }
             }
             "ph" => {
                 if self.in_sp > 0 {
                     self.ph_type = attr(e, "type").unwrap_or_default();
+                    self.ph_idx = attr(e, "idx").and_then(|v| v.parse::<u32>().ok());
                     self.in_title_shape = matches!(self.ph_type.as_str(), "title" | "ctrTitle");
                     // Bullets come from the slide layout, not from each
                     // paragraph, so body placeholders imply bullet lists.
-                    self.in_body_shape = matches!(self.ph_type.as_str(), "body" | "obj");
+                    // A typeless `idx` placeholder is a content placeholder.
+                    self.in_body_shape = matches!(self.ph_type.as_str(), "body" | "obj")
+                        || (self.ph_type.is_empty() && self.ph_idx.is_some());
                 }
             }
             "p" => {
@@ -370,6 +674,9 @@ impl<'z, 'a, 'b> SlideParser<'z, 'a, 'b> {
                     if let Some(level) = attr(e, "lvl").and_then(|value| value.parse::<u8>().ok()) {
                         self.para_level = level.min(8);
                         self.para_level_set = true;
+                    }
+                    if let Some(align) = attr(e, "algn") {
+                        self.para_align = align;
                     }
                 }
             }
@@ -431,6 +738,8 @@ impl<'z, 'a, 'b> SlideParser<'z, 'a, 'b> {
                 self.in_pic = true;
                 self.blip = None;
                 self.extent = (0, 0);
+                self.shape_off = (0, 0);
+                self.shape_id += 1;
             }
             "blip" => {
                 if self.in_pic {
@@ -460,6 +769,7 @@ impl<'z, 'a, 'b> SlideParser<'z, 'a, 'b> {
                 self.p_depth = self.p_depth.saturating_sub(1);
             }
             "r" => self.finish_run(),
+            "rPr" | "defRPr" => self.in_rpr = false,
             "t" => self.in_text = false,
             "tr" => {
                 if self.tbl_depth == 1 {
@@ -480,7 +790,9 @@ impl<'z, 'a, 'b> SlideParser<'z, 'a, 'b> {
             "tbl" => {
                 if self.tbl_depth == 1 && !self.tbl_rows.is_empty() {
                     let rows = std::mem::take(&mut self.tbl_rows);
-                    self.push_block(json!({ "t": "table", "rows": rows }));
+                    let mut block = json!({ "t": "table", "rows": rows });
+                    self.attach_geom(&mut block);
+                    self.push_block(block);
                 }
                 self.tbl_depth = self.tbl_depth.saturating_sub(1);
             }
@@ -492,6 +804,7 @@ impl<'z, 'a, 'b> SlideParser<'z, 'a, 'b> {
                     }
                 }
             }
+            "graphicFrame" => self.in_frame = false,
             "script" | "style" => self.skip = self.skip.saturating_sub(1),
             _ => {}
         }
@@ -517,16 +830,15 @@ impl<'z, 'a, 'b> SlideParser<'z, 'a, 'b> {
         if self.run_text.is_empty() {
             return;
         }
+        let text = std::mem::take(&mut self.run_text);
         if self.in_title_shape {
             if !self.title.is_empty() {
                 self.title.push(' ');
             }
-            self.title.push_str(self.run_text.trim());
-            self.run_text.clear();
-            return;
+            self.title.push_str(text.trim());
         }
-        self.para_text += self.run_text.len();
-        let mut run = json!({ "text": std::mem::take(&mut self.run_text) });
+        self.para_text += text.len();
+        let mut run = json!({ "text": text });
         let map = run.as_object_mut().expect("run is an object");
         if self.run_bold {
             map.insert("bold".to_string(), json!(true));
@@ -539,6 +851,12 @@ impl<'z, 'a, 'b> SlideParser<'z, 'a, 'b> {
         }
         if self.run_strike {
             map.insert("strike".to_string(), json!(true));
+        }
+        if let Some(color) = &self.run_color {
+            map.insert("color".to_string(), json!(color));
+        }
+        if let Some(size) = self.run_size {
+            map.insert("sz".to_string(), json!(size));
         }
         self.para_runs.push(run);
     }
@@ -555,21 +873,65 @@ impl<'z, 'a, 'b> SlideParser<'z, 'a, 'b> {
         if text.trim().is_empty() {
             return;
         }
-        if self.in_title_shape {
-            if self.title.is_empty() {
-                self.title = text.trim().to_string();
-            }
-            return;
+        if self.in_title_shape && self.title.is_empty() {
+            self.title = text.trim().to_string();
         }
         let is_bullet = self.para_bullet || self.para_level_set;
         let mut block = json!({ "t": if is_bullet { "li" } else { "p" }, "runs": runs });
-        if is_bullet {
-            block
-                .as_object_mut()
-                .expect("block is an object")
-                .insert("level".to_string(), json!(self.para_level));
+        {
+            let map = block.as_object_mut().expect("block is an object");
+            if is_bullet {
+                map.insert("level".to_string(), json!(self.para_level));
+            }
+            if self.in_title_shape {
+                map.insert("role".to_string(), json!("title"));
+            }
+            if !self.para_align.is_empty() {
+                map.insert("align".to_string(), json!(self.para_align));
+            }
+            if let Some(fill) = &self.shape_fill {
+                map.insert("fill".to_string(), json!(fill));
+            }
         }
+        self.attach_geom(&mut block);
+        self.para_align.clear();
         self.push_block(block);
+    }
+
+    fn resolve_color(&self, value: &str) -> String {
+        let key = value.to_ascii_lowercase();
+        let key = match key.as_str() {
+            "tx1" => "dk1",
+            "bg1" => "lt1",
+            "tx2" => "dk2",
+            "bg2" => "lt2",
+            other => other,
+        };
+        if let Some(color) = self.theme.get(key) {
+            return color.clone();
+        }
+        if key.len() == 6 && key.chars().all(|c| c.is_ascii_hexdigit()) {
+            return format!("#{}", key.to_ascii_uppercase());
+        }
+        String::new()
+    }
+
+    /// Put the shape rectangle on a block. Placeholders often inherit it from
+    /// the layout or the master.
+    fn attach_geom(&self, block: &mut Value) {
+        let rect = if self.has_geom && self.shape_ext.0 > 0 && self.shape_ext.1 > 0 {
+            Some((self.shape_off.0, self.shape_off.1, self.shape_ext.0, self.shape_ext.1))
+        } else {
+            placeholder_rect(self.layout, &self.ph_type, self.ph_idx)
+                .or_else(|| placeholder_rect(self.master, &self.ph_type, self.ph_idx))
+        };
+        let Some((x, y, cx, cy)) = rect else { return };
+        let map = block.as_object_mut().expect("block is an object");
+        map.insert("x".to_string(), json!((x as f64 / EMU_PER_PX).round() as i64));
+        map.insert("y".to_string(), json!((y as f64 / EMU_PER_PX).round() as i64));
+        map.insert("w".to_string(), json!((cx as f64 / EMU_PER_PX).round() as i64));
+        map.insert("h".to_string(), json!((cy as f64 / EMU_PER_PX).round() as i64));
+        map.insert("s".to_string(), json!(self.shape_id));
     }
 
     fn push_block(&mut self, block: Value) {
@@ -615,6 +977,18 @@ impl<'z, 'a, 'b> SlideParser<'z, 'a, 'b> {
                 "h".to_string(),
                 json!((self.extent.1 as f64 / EMU_PER_PX).round() as u64),
             );
+        }
+        if self.shape_ext.0 > 0 || self.extent.0 > 0 {
+            let map = block.as_object_mut().expect("image is an object");
+            map.insert(
+                "x".to_string(),
+                json!((self.shape_off.0 as f64 / EMU_PER_PX).round() as i64),
+            );
+            map.insert(
+                "y".to_string(),
+                json!((self.shape_off.1 as f64 / EMU_PER_PX).round() as i64),
+            );
+            map.insert("s".to_string(), json!(self.shape_id));
         }
         self.push_block(block);
     }
