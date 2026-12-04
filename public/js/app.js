@@ -2205,6 +2205,7 @@ function openQuickOpen() {
         class: `palette-row finder-row${i === sel ? ' selected' : ''}`,
         title: item.path,
         onClick: () => openItem(item),
+        onContextMenu: (e) => showFileResultMenu(e, item.path, { isDir: !!item.isDir }),
       },
         h('span', { class: 'palette-icon' },
           icon(item.isDir ? 'folder' : iconForTab(item.path, item.name))
@@ -2553,6 +2554,27 @@ function highlightOccurrences(text, params) {
   return out;
 }
 
+// 搜索/快速查找结果上的右键菜单
+function showFileResultMenu(e, path, { isDir = false } = {}) {
+  e.preventDefault();
+  e.stopPropagation();
+  if (!path) return;
+  const items = [];
+  if (isDir) {
+    items.push({ label: '设为工作目录', icon: 'folder-open', action: () => setRoot(path) });
+  } else {
+    items.push({ label: '打开', icon: 'file-text', action: () => openFile(path) });
+  }
+  items.push({
+    label: '在文件管理器中打开',
+    icon: 'folder-open',
+    action: () => api.reveal(path).catch((err) => toast(err.message, 'error')),
+  });
+  items.push({ separator: true });
+  items.push({ label: '复制路径', icon: 'copy', action: () => copyText(path) });
+  showContextMenu(e.clientX, e.clientY, items);
+}
+
 function renderSearchResults(data, params) {
   const summary = [];
   summary.push(`在 ${data.results.length} 个文件中找到 ${data.total.toLocaleString()} 处匹配`);
@@ -2565,7 +2587,10 @@ function renderSearchResults(data, params) {
   }
   for (const file of data.results) {
     const collapsed = searchCollapsed.has(file.path);
-    const group = h('div', { class: 'search-file' });
+    const group = h('div', {
+      class: 'search-file',
+      onContextMenu: (e) => showFileResultMenu(e, file.path),
+    });
     const header = h('button', {
       class: 'search-file-head',
       onClick: () => {
