@@ -1340,6 +1340,8 @@ export class DocumentViewer {
           const table = this.renderTable(block);
           table.style.width = '100%';
           shape.append(table);
+        } else if (block.t === 'shape') {
+          // Fill-only shape: the wrapper already carries the background.
         } else {
           const para = document.createElement('p');
           para.className = block.role === 'title' ? 'deck-canvas-title' : 'deck-canvas-text';

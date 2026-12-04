@@ -478,6 +478,19 @@ struct SlideParser<'z, 'a, 'b> {
     para_align: String,
     shape_fill: Option<String>,
     shape_id: usize,
+    shape_block_mark: usize,
+    groups: Vec<GroupXf>,
+    in_grp_pr: bool,
+}
+
+/// `a:xfrm` of a group: the child coordinate space (`chOff`/`chExt`) mapped
+/// onto the parent one (`off`/`ext`).
+#[derive(Default, Clone, Copy)]
+struct GroupXf {
+    off: (i64, i64),
+    ext: (i64, i64),
+    ch_off: (i64, i64),
+    ch_ext: (i64, i64),
 }
 
 impl<'z, 'a, 'b> SlideParser<'z, 'a, 'b> {
@@ -540,6 +553,9 @@ impl<'z, 'a, 'b> SlideParser<'z, 'a, 'b> {
             para_align: String::new(),
             shape_fill: None,
             shape_id: 0,
+            shape_block_mark: 0,
+            groups: Vec::new(),
+            in_grp_pr: false,
         }
     }
 
@@ -592,6 +608,43 @@ impl<'z, 'a, 'b> SlideParser<'z, 'a, 'b> {
 
     fn start(&mut self, name: &str, e: &BytesStart) {
         match name {
+            "grpSp" => {
+                self.groups.push(GroupXf::default());
+                self.in_grp_pr = false;
+            }
+            "grpSpPr" => self.in_grp_pr = true,
+            "off" if self.in_grp_pr => {
+                if let Some(group) = self.groups.last_mut() {
+                    group.off = (
+                        attr(e, "x").and_then(|v| v.parse().ok()).unwrap_or(0),
+                        attr(e, "y").and_then(|v| v.parse().ok()).unwrap_or(0),
+                    );
+                }
+            }
+            "ext" if self.in_grp_pr => {
+                if let Some(group) = self.groups.last_mut() {
+                    group.ext = (
+                        attr(e, "cx").and_then(|v| v.parse().ok()).unwrap_or(0),
+                        attr(e, "cy").and_then(|v| v.parse().ok()).unwrap_or(0),
+                    );
+                }
+            }
+            "chOff" if self.in_grp_pr => {
+                if let Some(group) = self.groups.last_mut() {
+                    group.ch_off = (
+                        attr(e, "x").and_then(|v| v.parse().ok()).unwrap_or(0),
+                        attr(e, "y").and_then(|v| v.parse().ok()).unwrap_or(0),
+                    );
+                }
+            }
+            "chExt" if self.in_grp_pr => {
+                if let Some(group) = self.groups.last_mut() {
+                    group.ch_ext = (
+                        attr(e, "cx").and_then(|v| v.parse().ok()).unwrap_or(0),
+                        attr(e, "cy").and_then(|v| v.parse().ok()).unwrap_or(0),
+                    );
+                }
+            }
             "sp" => {
                 self.in_sp += 1;
                 if self.in_sp == 1 {
@@ -604,6 +657,7 @@ impl<'z, 'a, 'b> SlideParser<'z, 'a, 'b> {
                     self.has_geom = false;
                     self.shape_fill = None;
                     self.shape_id += 1;
+                    self.shape_block_mark = self.blocks.len();
                 }
             }
             "graphicFrame" => {
@@ -761,7 +815,26 @@ impl<'z, 'a, 'b> SlideParser<'z, 'a, 'b> {
 
     fn end(&mut self, name: &str) {
         match name {
-            "sp" => self.in_sp = self.in_sp.saturating_sub(1),
+            "sp" => {
+                self.in_sp = self.in_sp.saturating_sub(1);
+                // A shape with only a fill (arrows, bars, cards without text)
+                // still needs a block so the canvas can paint it.
+                if self.in_sp == 0
+                    && self.has_geom
+                    && self.blocks.len() == self.shape_block_mark
+                {
+                    if let Some(fill) = self.shape_fill.clone() {
+                        let mut block = json!({ "t": "shape", "fill": fill });
+                        self.attach_geom(&mut block);
+                        self.push_block(block);
+                    }
+                }
+            }
+            "grpSpPr" => self.in_grp_pr = false,
+            "grpSp" => {
+                self.groups.pop();
+                self.in_grp_pr = false;
+            }
             "p" => {
                 if self.p_depth == 1 {
                     self.finish_para();
@@ -916,11 +989,39 @@ impl<'z, 'a, 'b> SlideParser<'z, 'a, 'b> {
         String::new()
     }
 
+    /// Map a child-space rectangle through the open groups, innermost first.
+    fn slide_rect(&self, x: i64, y: i64, cx: i64, cy: i64) -> (i64, i64, i64, i64) {
+        let (mut x, mut y) = (x as f64, y as f64);
+        let (mut cx, mut cy) = (cx as f64, cy as f64);
+        for group in self.groups.iter().rev() {
+            let scale_x = if group.ch_ext.0 > 0 {
+                group.ext.0 as f64 / group.ch_ext.0 as f64
+            } else {
+                1.0
+            };
+            let scale_y = if group.ch_ext.1 > 0 {
+                group.ext.1 as f64 / group.ch_ext.1 as f64
+            } else {
+                1.0
+            };
+            x = group.off.0 as f64 + (x - group.ch_off.0 as f64) * scale_x;
+            y = group.off.1 as f64 + (y - group.ch_off.1 as f64) * scale_y;
+            cx *= scale_x;
+            cy *= scale_y;
+        }
+        (x.round() as i64, y.round() as i64, cx.round() as i64, cy.round() as i64)
+    }
+
     /// Put the shape rectangle on a block. Placeholders often inherit it from
     /// the layout or the master.
     fn attach_geom(&self, block: &mut Value) {
         let rect = if self.has_geom && self.shape_ext.0 > 0 && self.shape_ext.1 > 0 {
-            Some((self.shape_off.0, self.shape_off.1, self.shape_ext.0, self.shape_ext.1))
+            Some(self.slide_rect(
+                self.shape_off.0,
+                self.shape_off.1,
+                self.shape_ext.0,
+                self.shape_ext.1,
+            ))
         } else {
             placeholder_rect(self.layout, &self.ph_type, self.ph_idx)
                 .or_else(|| placeholder_rect(self.master, &self.ph_type, self.ph_idx))
@@ -968,26 +1069,16 @@ impl<'z, 'a, 'b> SlideParser<'z, 'a, 'b> {
             "src": format!("data:{};base64,{}", mime, base64(&bytes)),
         });
         if self.extent.0 > 0 && self.extent.1 > 0 {
+            let (_, _, w, h) = self.slide_rect(0, 0, self.extent.0 as i64, self.extent.1 as i64);
             let map = block.as_object_mut().expect("image is an object");
-            map.insert(
-                "w".to_string(),
-                json!((self.extent.0 as f64 / EMU_PER_PX).round() as u64),
-            );
-            map.insert(
-                "h".to_string(),
-                json!((self.extent.1 as f64 / EMU_PER_PX).round() as u64),
-            );
+            map.insert("w".to_string(), json!((w as f64 / EMU_PER_PX).round() as u64));
+            map.insert("h".to_string(), json!((h as f64 / EMU_PER_PX).round() as u64));
         }
         if self.shape_ext.0 > 0 || self.extent.0 > 0 {
+            let (x, y, _, _) = self.slide_rect(self.shape_off.0, self.shape_off.1, 0, 0);
             let map = block.as_object_mut().expect("image is an object");
-            map.insert(
-                "x".to_string(),
-                json!((self.shape_off.0 as f64 / EMU_PER_PX).round() as i64),
-            );
-            map.insert(
-                "y".to_string(),
-                json!((self.shape_off.1 as f64 / EMU_PER_PX).round() as i64),
-            );
+            map.insert("x".to_string(), json!((x as f64 / EMU_PER_PX).round() as i64));
+            map.insert("y".to_string(), json!((y as f64 / EMU_PER_PX).round() as i64));
             map.insert("s".to_string(), json!(self.shape_id));
         }
         self.push_block(block);
