@@ -184,12 +184,10 @@ pub fn force_close(window: &WebviewWindow, state: &AppState) {
 /// that the build embedded into our own executable and install it here.
 #[cfg(windows)]
 fn apply_window_icon(window: &WebviewWindow) {
-    use windows::core::PCWSTR;
     use windows::Win32::Foundation::{LPARAM, WPARAM};
-    use windows::Win32::UI::Shell::ExtractIconExW;
     use windows::Win32::UI::WindowsAndMessaging::{
-        HICON, SendMessageW, SetClassLongPtrW, GCLP_HICON, GCLP_HICONSM, ICON_BIG, ICON_SMALL,
-        WM_SETICON,
+        HICON, PrivateExtractIconsW, SendMessageW, SetClassLongPtrW, GCLP_HICON, GCLP_HICONSM,
+        ICON_BIG, ICON_SMALL, WM_SETICON,
     };
 
     let Ok(hwnd) = window.hwnd() else { return };
@@ -199,19 +197,51 @@ fn apply_window_icon(window: &WebviewWindow) {
         if len == 0 || len as usize >= path.len() {
             return;
         }
-        let mut big = HICON::default();
-        let mut small = HICON::default();
-        let found = ExtractIconExW(
-            PCWSTR(path.as_ptr()),
+        let scale = window.scale_factor().unwrap_or(1.0).max(1.0);
+        let mut file = [0u16; 260];
+        file.copy_from_slice(&path[..260]);
+        // Ask the shell for an icon already rasterised at the size it will be
+        // drawn at: the taskbar uses 24px buttons, so handing it a 32px raster
+        // and letting it shrink is what made the mark look soft.
+        let taskbar = (24.0 * scale).round() as i32;
+        let small = (16.0 * scale).round() as i32;
+        let mut big_icon = HICON::default();
+        let mut small_icon = HICON::default();
+        let mut class_icon = HICON::default();
+        if PrivateExtractIconsW(
+            &file,
             0,
-            Some(&mut big),
-            Some(&mut small),
+            taskbar,
+            taskbar,
+            Some(std::slice::from_mut(&mut big_icon)),
+            None,
             1,
-        );
-        if found == 0 {
+        ) == 0
+            || PrivateExtractIconsW(
+                &file,
+                0,
+                small,
+                small,
+                Some(std::slice::from_mut(&mut small_icon)),
+                None,
+                1,
+            ) == 0
+        {
             return;
         }
-        for (kind, icon) in [(ICON_BIG, big), (ICON_SMALL, small)] {
+        let _ = PrivateExtractIconsW(
+            &file,
+            0,
+            32,
+            32,
+            Some(std::slice::from_mut(&mut class_icon)),
+            None,
+            1,
+        );
+        if class_icon.is_invalid() {
+            class_icon = big_icon;
+        }
+        for (kind, icon) in [(ICON_BIG, big_icon), (ICON_SMALL, small_icon)] {
             if !icon.is_invalid() {
                 SendMessageW(
                     hwnd,
@@ -221,11 +251,11 @@ fn apply_window_icon(window: &WebviewWindow) {
                 );
             }
         }
-        if !big.is_invalid() {
-            SetClassLongPtrW(hwnd, GCLP_HICON, big.0 as isize);
+        if !class_icon.is_invalid() {
+            SetClassLongPtrW(hwnd, GCLP_HICON, class_icon.0 as isize);
         }
-        if !small.is_invalid() {
-            SetClassLongPtrW(hwnd, GCLP_HICONSM, small.0 as isize);
+        if !small_icon.is_invalid() {
+            SetClassLongPtrW(hwnd, GCLP_HICONSM, small_icon.0 as isize);
         }
     }
 }
