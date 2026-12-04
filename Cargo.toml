@@ -1,8 +1,8 @@
 [package]
-name = "filedock"
+name = "loupe"
 version = "1.2.0"
-description = "FileDock local editor, diff and file finder"
-authors = ["FileDock"]
+description = "Loupe local editor, diff and file finder"
+authors = ["Loupe"]
 edition = "2021"
 
 [build-dependencies]

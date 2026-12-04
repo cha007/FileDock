@@ -1,7 +1,7 @@
 ﻿# Aurora Notes
 
-A tiny note-taking service used as the FileDock demo project.
-FileDock opens both sides side by side so you can compare them.
+A tiny note-taking service used as the Loupe demo project.
+Loupe opens both sides side by side so you can compare them.
 
 ## Getting started
 

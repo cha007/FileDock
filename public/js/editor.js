@@ -118,11 +118,11 @@ export function isBinaryExt(ext) {
   return ['png', 'jpg', 'jpeg', 'gif', 'bmp', 'ico', 'webp', 'pdf', 'zip', 'rar', '7z', 'gz', 'tar', 'exe', 'dll', 'so', 'dylib', 'mp3', 'mp4', 'avi', 'mov', 'woff', 'woff2', 'ttf', 'otf', 'class', 'jar', 'pyc', 'bin', 'dat'].includes(ext);
 }
 
-export class FileDockEditor {
+export class LoupeEditor {
   constructor({ textarea, onChange, onCursor, onFocus, onFind, onFindNext, onReplaceAll }) {
     this.cm = CodeMirror.fromTextArea(textarea, {
       value: '',
-      theme: 'filedock',
+      theme: 'loupe',
       lineNumbers: true,
       lineWrapping: false,
       indentUnit: 4,

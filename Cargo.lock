@@ -1101,30 +1101,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "filedock"
-version = "1.2.0"
-dependencies = [
- "axum",
- "dirs 6.0.0",
- "encoding_rs",
- "flate2",
- "getrandom 0.2.17",
- "natord",
- "percent-encoding",
- "regex",
- "rust-embed",
- "serde",
- "serde_json",
- "sha1",
- "tauri",
- "tauri-build",
- "tauri-plugin-single-instance",
- "tokio",
- "webview2-com",
- "windows",
-]
-
-[[package]]
 name = "find-msvc-tools"
 version = "0.1.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2159,6 +2135,30 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
+name = "loupe"
+version = "1.2.0"
+dependencies = [
+ "axum",
+ "dirs 6.0.0",
+ "encoding_rs",
+ "flate2",
+ "getrandom 0.2.17",
+ "natord",
+ "percent-encoding",
+ "regex",
+ "rust-embed",
+ "serde",
+ "serde_json",
+ "sha1",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-single-instance",
+ "tokio",
+ "webview2-com",
+ "windows",
+]
 
 [[package]]
 name = "markup5ever"

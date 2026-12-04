@@ -21,7 +21,7 @@ pub struct SavedState {
 }
 
 fn state_dir() -> PathBuf {
-    fsutil::app_data_dir().join("FileDock")
+    fsutil::app_data_dir().join("Loupe")
 }
 
 fn state_file() -> PathBuf {
@@ -33,16 +33,18 @@ fn migrate_state() {
     if target.exists() {
         return;
     }
-    let legacy = fsutil::app_data_dir()
-        .join("TwinPad")
-        .join("window-state.json");
-    if !legacy.exists() {
+    let app_data = fsutil::app_data_dir();
+    for name in ["FileDock", "TwinPad"] {
+        let legacy = app_data.join(name).join("window-state.json");
+        if !legacy.exists() {
+            continue;
+        }
+        if let Some(parent) = target.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = fs::copy(legacy, target);
         return;
     }
-    if let Some(parent) = target.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let _ = fs::copy(legacy, target);
 }
 
 pub fn load_state() -> SavedState {
@@ -167,7 +169,7 @@ pub fn toggle_maximize(window: &WebviewWindow) {
     };
     let now = window.is_maximized().unwrap_or(!maximized);
     let _ = window.eval(&format!(
-        "window.__filedockWindowState && window.__filedockWindowState({});",
+        "window.__loupeWindowState && window.__loupeWindowState({});",
         now
     ));
 }
@@ -211,7 +213,7 @@ pub fn create_main_window(
                 .expect("local url"),
         ),
     )
-    .title("FileDock")
+    .title("Loupe")
     .inner_size(saved.width, saved.height)
     .min_inner_size(940.0, 620.0)
     .decorations(false)
@@ -260,7 +262,7 @@ pub fn attach_events(window: &WebviewWindow, state: Arc<AppState>) {
             } else {
                 api.prevent_close();
                 let _ = handle.eval(
-                    "window.__filedockCloseRequested && window.__filedockCloseRequested();",
+                    "window.__loupeCloseRequested && window.__loupeCloseRequested();",
                 );
             }
         }
@@ -269,7 +271,7 @@ pub fn attach_events(window: &WebviewWindow, state: Arc<AppState>) {
             let previously = state.was_maximized.swap(maximized, Ordering::SeqCst);
             if maximized != previously {
                 let _ = handle.eval(&format!(
-                    "window.__filedockWindowState && window.__filedockWindowState({});",
+                    "window.__loupeWindowState && window.__loupeWindowState({});",
                     maximized
                 ));
             }
@@ -277,16 +279,16 @@ pub fn attach_events(window: &WebviewWindow, state: Arc<AppState>) {
         }
         tauri::WindowEvent::DragDrop(event) => match event {
             tauri::DragDropEvent::Enter { .. } | tauri::DragDropEvent::Over { .. } => {
-                let _ = handle.eval("window.__filedockDragState && window.__filedockDragState(true);");
+                let _ = handle.eval("window.__loupeDragState && window.__loupeDragState(true);");
             }
             tauri::DragDropEvent::Leave => {
-                let _ = handle.eval("window.__filedockDragState && window.__filedockDragState(false);");
+                let _ = handle.eval("window.__loupeDragState && window.__loupeDragState(false);");
             }
             tauri::DragDropEvent::Drop { paths, .. } => {
                 let files: Vec<String> = paths.iter().map(|path| fsutil::path_string(path)).collect();
                 let literal = serde_json::to_string(&files).unwrap_or_else(|_| "[]".to_string());
                 let _ = handle.eval(&format!(
-                    "window.__filedockDragState && window.__filedockDragState(false); window.__filedockDrop && window.__filedockDrop({});",
+                    "window.__loupeDragState && window.__loupeDragState(false); window.__loupeDrop && window.__loupeDrop({});",
                     literal
                 ));
             }

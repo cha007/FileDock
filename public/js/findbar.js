@@ -2,8 +2,20 @@
 
 import { h, icon, toast } from './ui.js';
 
-const OPT_KEY = 'filedock.findbar.v1';
-const HIST_KEY = 'filedock.findbar.history.v1';
+const OPT_KEY = 'loupe.findbar.v1';
+const HIST_KEY = 'loupe.findbar.history.v1';
+
+// Carry over find/replace options and history from the previous name.
+for (const [from, to] of [
+  ['filedock.findbar.v1', OPT_KEY],
+  ['filedock.findbar.history.v1', HIST_KEY],
+]) {
+  try {
+    const value = localStorage.getItem(from);
+    if (value && !localStorage.getItem(to)) localStorage.setItem(to, value);
+  } catch { /* storage unavailable: defaults are fine */ }
+}
+
 const MAX_MATCHES = 5000;
 const MAX_HISTORY = 20;
 

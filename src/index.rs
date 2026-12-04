@@ -136,7 +136,8 @@ pub fn index_root_key(root: &Path) -> String {
 pub fn index_max_entries() -> usize {
     static MAX: OnceLock<usize> = OnceLock::new();
     *MAX.get_or_init(|| {
-        let raw = std::env::var("FILEDOCK_INDEX_MAX")
+        let raw = std::env::var("LOUPE_INDEX_MAX")
+            .or_else(|_| std::env::var("FILEDOCK_INDEX_MAX"))
             .or_else(|_| std::env::var("TWINPAD_INDEX_MAX"))
             .ok()
             .and_then(|value| value.trim().parse::<usize>().ok())
@@ -149,19 +150,25 @@ pub fn index_dir() -> PathBuf {
     static MIGRATED: AtomicBool = AtomicBool::new(false);
     let base = fsutil::local_app_data();
     let dir = if cfg!(windows) {
-        base.join("FileDock").join("index")
+        base.join("Loupe").join("index")
     } else {
-        home_dir().join(".cache").join("filedock-index")
+        home_dir().join(".cache").join("loupe-index")
     };
 
     if !MIGRATED.swap(true, Ordering::SeqCst) {
-        let legacy = if cfg!(windows) {
-            base.join("TwinPad").join("index")
+        let legacies = if cfg!(windows) {
+            vec![base.join("FileDock").join("index"), base.join("TwinPad").join("index")]
         } else {
-            home_dir().join(".cache").join("twinpad-index")
+            vec![
+                home_dir().join(".cache").join("filedock-index"),
+                home_dir().join(".cache").join("twinpad-index"),
+            ]
         };
-        if legacy != dir && !dir.exists() && legacy.exists() {
-            let _ = fs::rename(&legacy, &dir);
+        for legacy in legacies {
+            if legacy != dir && !dir.exists() && legacy.exists() {
+                let _ = fs::rename(&legacy, &dir);
+                break;
+            }
         }
     }
     dir

@@ -1,4 +1,4 @@
-const CFG = window.__FILEDOCK_CONFIG__ || {};
+const CFG = window.__LOUPE_CONFIG__ || {};
 
 export const config = CFG;
 
@@ -13,7 +13,7 @@ async function request(method, url, body) {
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch (err) {
-    throw new Error('无法连接本地服务，请重新启动 FileDock');
+    throw new Error('无法连接本地服务，请重新启动 Loupe');
   }
   const text = await res.text();
   let data = null;
@@ -45,7 +45,7 @@ async function imageBlob(path) {
       headers: { 'x-app-token': CFG.token || '' },
     });
   } catch {
-    throw new Error('无法连接本地服务，请重新启动 FileDock');
+    throw new Error('无法连接本地服务，请重新启动 Loupe');
   }
   if (!res.ok) {
     let data = null;

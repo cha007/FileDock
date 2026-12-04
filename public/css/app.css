@@ -1,5 +1,5 @@
 /* ============================================================
-    FileDock — UI
+    Loupe — UI
    ============================================================ */
 
 :root {
@@ -660,56 +660,56 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
   font-size: var(--editor-font-size);
   line-height: 1.6;
 }
-.cm-s-filedock.CodeMirror { background: var(--editor-bg); color: var(--text); }
-.cm-s-filedock .CodeMirror-gutters {
+.cm-s-loupe.CodeMirror { background: var(--editor-bg); color: var(--text); }
+.cm-s-loupe .CodeMirror-gutters {
   background: var(--editor-bg);
   border-right: 1px solid var(--border);
   padding-right: 2px;
 }
-.cm-s-filedock .CodeMirror-linenumber { color: var(--editor-line); padding: 0 8px 0 4px; font-size: 0.86em; }
-.cm-s-filedock .CodeMirror-lines { padding: 8px 0 40vh; }
-.cm-s-filedock .CodeMirror-line { padding: 0 8px; }
-.cm-s-filedock .CodeMirror-cursor { border-left: 2px solid var(--accent); }
-.cm-s-filedock .CodeMirror-selected { background: rgba(76, 194, 255, 0.16); }
-.cm-s-filedock.CodeMirror-focused .CodeMirror-selected { background: rgba(76, 194, 255, 0.22); }
-.cm-s-filedock .CodeMirror-activeline-background { background: rgba(255, 255, 255, 0.028); }
-.cm-s-filedock .CodeMirror-matchingbracket { color: var(--accent) !important; font-weight: 600; }
-.cm-s-filedock .CodeMirror-nonmatchingbracket { color: var(--danger) !important; }
-.cm-s-filedock .cm-searching { background: rgba(240, 180, 41, 0.32); border-radius: 2px; }
-.cm-s-filedock .cm-trailingspace { background: rgba(255, 100, 100, 0.3); }
-.cm-s-filedock .CodeMirror-foldgutter { width: 14px; }
-.cm-s-filedock .CodeMirror-foldgutter-open, .cm-s-filedock .CodeMirror-foldgutter-folded { color: var(--muted); }
-.cm-s-filedock .CodeMirror-foldmarker { color: var(--accent); text-shadow: none; background: var(--accent-soft); padding: 1px 5px; border-radius: 3px; }
-.cm-s-filedock .CodeMirror-placeholder { color: var(--muted); }
+.cm-s-loupe .CodeMirror-linenumber { color: var(--editor-line); padding: 0 8px 0 4px; font-size: 0.86em; }
+.cm-s-loupe .CodeMirror-lines { padding: 8px 0 40vh; }
+.cm-s-loupe .CodeMirror-line { padding: 0 8px; }
+.cm-s-loupe .CodeMirror-cursor { border-left: 2px solid var(--accent); }
+.cm-s-loupe .CodeMirror-selected { background: rgba(76, 194, 255, 0.16); }
+.cm-s-loupe.CodeMirror-focused .CodeMirror-selected { background: rgba(76, 194, 255, 0.22); }
+.cm-s-loupe .CodeMirror-activeline-background { background: rgba(255, 255, 255, 0.028); }
+.cm-s-loupe .CodeMirror-matchingbracket { color: var(--accent) !important; font-weight: 600; }
+.cm-s-loupe .CodeMirror-nonmatchingbracket { color: var(--danger) !important; }
+.cm-s-loupe .cm-searching { background: rgba(240, 180, 41, 0.32); border-radius: 2px; }
+.cm-s-loupe .cm-trailingspace { background: rgba(255, 100, 100, 0.3); }
+.cm-s-loupe .CodeMirror-foldgutter { width: 14px; }
+.cm-s-loupe .CodeMirror-foldgutter-open, .cm-s-loupe .CodeMirror-foldgutter-folded { color: var(--muted); }
+.cm-s-loupe .CodeMirror-foldmarker { color: var(--accent); text-shadow: none; background: var(--accent-soft); padding: 1px 5px; border-radius: 3px; }
+.cm-s-loupe .CodeMirror-placeholder { color: var(--muted); }
 
-.cm-s-filedock .cm-keyword { color: var(--syn-keyword); }
-.cm-s-filedock .cm-atom { color: var(--syn-atom); }
-.cm-s-filedock .cm-number { color: var(--syn-number); }
-.cm-s-filedock .cm-string, .cm-s-filedock .cm-string-2 { color: var(--syn-string); }
-.cm-s-filedock .cm-comment { color: var(--syn-comment); font-style: italic; }
-.cm-s-filedock .cm-def { color: var(--syn-def); }
-.cm-s-filedock .cm-variable { color: var(--syn-variable); }
-.cm-s-filedock .cm-variable-2 { color: var(--syn-variable2); }
-.cm-s-filedock .cm-variable-3, .cm-s-filedock .cm-type { color: var(--syn-builtin); }
-.cm-s-filedock .cm-builtin { color: var(--syn-builtin); }
-.cm-s-filedock .cm-operator { color: var(--syn-operator); }
-.cm-s-filedock .cm-meta { color: var(--syn-meta); }
-.cm-s-filedock .cm-tag { color: var(--syn-tag); }
-.cm-s-filedock .cm-attribute { color: var(--syn-attribute); }
-.cm-s-filedock .cm-qualifier { color: var(--syn-qualifier); }
-.cm-s-filedock .cm-property { color: var(--syn-property); }
-.cm-s-filedock .cm-bracket { color: var(--syn-bracket); }
-.cm-s-filedock .cm-link { color: var(--syn-link); text-decoration: none; }
-.cm-s-filedock .cm-header { color: var(--syn-header); font-weight: 600; }
-.cm-s-filedock .cm-error { color: var(--syn-error); }
-.cm-s-filedock .cm-hr { color: var(--syn-hr); }
-.cm-s-filedock .cm-negative { color: var(--danger); }
-.cm-s-filedock .cm-positive { color: var(--success); }
-.cm-s-filedock .cm-strong { font-weight: 700; }
-.cm-s-filedock .cm-em { font-style: italic; }
-.cm-s-filedock .cm-quote { color: var(--syn-comment); }
-.cm-s-filedock .cm-header-1, .cm-s-filedock .cm-header-2, .cm-s-filedock .cm-header-3 { color: var(--syn-header); }
-.cm-s-filedock .cm-formatting { color: var(--muted); }
+.cm-s-loupe .cm-keyword { color: var(--syn-keyword); }
+.cm-s-loupe .cm-atom { color: var(--syn-atom); }
+.cm-s-loupe .cm-number { color: var(--syn-number); }
+.cm-s-loupe .cm-string, .cm-s-loupe .cm-string-2 { color: var(--syn-string); }
+.cm-s-loupe .cm-comment { color: var(--syn-comment); font-style: italic; }
+.cm-s-loupe .cm-def { color: var(--syn-def); }
+.cm-s-loupe .cm-variable { color: var(--syn-variable); }
+.cm-s-loupe .cm-variable-2 { color: var(--syn-variable2); }
+.cm-s-loupe .cm-variable-3, .cm-s-loupe .cm-type { color: var(--syn-builtin); }
+.cm-s-loupe .cm-builtin { color: var(--syn-builtin); }
+.cm-s-loupe .cm-operator { color: var(--syn-operator); }
+.cm-s-loupe .cm-meta { color: var(--syn-meta); }
+.cm-s-loupe .cm-tag { color: var(--syn-tag); }
+.cm-s-loupe .cm-attribute { color: var(--syn-attribute); }
+.cm-s-loupe .cm-qualifier { color: var(--syn-qualifier); }
+.cm-s-loupe .cm-property { color: var(--syn-property); }
+.cm-s-loupe .cm-bracket { color: var(--syn-bracket); }
+.cm-s-loupe .cm-link { color: var(--syn-link); text-decoration: none; }
+.cm-s-loupe .cm-header { color: var(--syn-header); font-weight: 600; }
+.cm-s-loupe .cm-error { color: var(--syn-error); }
+.cm-s-loupe .cm-hr { color: var(--syn-hr); }
+.cm-s-loupe .cm-negative { color: var(--danger); }
+.cm-s-loupe .cm-positive { color: var(--success); }
+.cm-s-loupe .cm-strong { font-weight: 700; }
+.cm-s-loupe .cm-em { font-style: italic; }
+.cm-s-loupe .cm-quote { color: var(--syn-comment); }
+.cm-s-loupe .cm-header-1, .cm-s-loupe .cm-header-2, .cm-s-loupe .cm-header-3 { color: var(--syn-header); }
+.cm-s-loupe .cm-formatting { color: var(--muted); }
 
 .CodeMirror-dialog {
   background: var(--bg-elev) !important;

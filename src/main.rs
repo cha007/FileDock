@@ -24,10 +24,69 @@ fn random_token() -> String {
     bytes.iter().map(|byte| format!("{:02x}", byte)).collect()
 }
 
+/// WebView2 stores localStorage under the bundle identifier, so changing the
+/// identifier from `com.filedock.desktop` to `com.loupe.desktop` also moves the
+/// profile. Copy the old leveldb over once, otherwise settings, recent files and
+/// the restored session would be lost.
+#[cfg(windows)]
+fn migrate_webview_storage() {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+        fs::create_dir_all(to)?;
+        for entry in fs::read_dir(from)? {
+            let entry = entry?;
+            let target = to.join(entry.file_name());
+            if entry.file_type()?.is_dir() {
+                copy_dir(&entry.path(), &target)?;
+            } else {
+                fs::copy(entry.path(), &target)?;
+            }
+        }
+        Ok(())
+    }
+
+    let base = fsutil::local_app_data();
+    let storage = |id: &str| -> PathBuf {
+        base.join(id)
+            .join("EBWebView")
+            .join("Default")
+            .join("Local Storage")
+            .join("leveldb")
+    };
+    let legacy = storage("com.filedock.desktop");
+    let current = storage("com.loupe.desktop");
+    if !legacy.exists() {
+        return;
+    }
+    // Skip when the new profile already holds real data; a fresh profile only
+    // has CURRENT / MANIFEST / LOCK and a nearly empty log.
+    let has_data = fs::read_dir(&current)
+        .map(|entries| {
+            entries.flatten().any(|entry| {
+                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                let len = entry.metadata().map(|meta| meta.len()).unwrap_or(0);
+                (name.ends_with(".ldb") && len > 0) || (name.ends_with(".log") && len > 1024)
+            })
+        })
+        .unwrap_or(false);
+    if has_data {
+        return;
+    }
+    let _ = copy_dir(&legacy, &current);
+}
+
 fn main() {
-    let local = fsutil::local_app_data().join("FileDock");
+    let local_app = fsutil::local_app_data();
+    let local = local_app.join("Loupe");
     let demo_root = local.join("demo");
     let _ = std::fs::create_dir_all(&local);
+    // Carry over the demo folder from the previous name so local edits survive.
+    let legacy_demo = local_app.join("FileDock").join("demo");
+    if !demo_root.exists() && legacy_demo.exists() {
+        let _ = std::fs::rename(&legacy_demo, &demo_root);
+    }
     assets::ensure_demo(&demo_root);
 
     let app_root = std::env::current_exe()
@@ -35,7 +94,8 @@ fn main() {
         .and_then(|path| path.parent().map(|parent| parent.to_path_buf()))
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
 
-    let allowed_root = std::env::var("FILEDOCK_ROOT")
+    let allowed_root = std::env::var("LOUPE_ROOT")
+        .or_else(|_| std::env::var("FILEDOCK_ROOT"))
         .or_else(|_| std::env::var("TWINPAD_ROOT"))
         .ok()
         .filter(|value| !value.trim().is_empty())
@@ -71,10 +131,13 @@ fn main() {
                 }
             };
 
+            #[cfg(windows)]
+            migrate_webview_storage();
+
             let window = window::create_main_window(app.handle(), &state, port)?;
             window::attach_events(&window, state.clone());
             Ok(())
         })
         .run(tauri::generate_context!())
-        .expect("FileDock 启动失败");
+        .expect("Loupe 启动失败");
 }

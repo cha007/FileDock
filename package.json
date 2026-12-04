@@ -1,7 +1,7 @@
 {
-  "name": "filedock",
+  "name": "loupe",
   "version": "1.2.0",
-  "description": "FileDock — 本地文件编辑器与对比工具 (Notepad++ × Beyond Compare)",
+  "description": "Loupe — 本地文件编辑器与对比工具 (Notepad++ × Beyond Compare)",
   "scripts": {
     "dev": "tauri dev",
     "desktop": "tauri dev",
@@ -14,7 +14,7 @@
   "engines": {
     "node": ">=18.14"
   },
-  "author": "FileDock",
+  "author": "Loupe",
   "license": "MIT",
   "private": true,
   "devDependencies": {
